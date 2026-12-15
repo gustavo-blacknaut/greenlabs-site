@@ -4,47 +4,83 @@
 @custom-variant dark (&:is(.dark *));
 
 @theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
+  --color-background: var(--canvas);
+  --color-foreground: var(--text-primary);
+  --color-canvas: var(--canvas);
+  --color-surface: var(--surface);
   --color-card: var(--card);
-  --color-card-foreground: var(--card-foreground);
-  --color-muted: var(--muted);
-  --color-muted-foreground: var(--muted-foreground);
+  --color-card-foreground: var(--text-primary);
+  --color-elevated: var(--elevated);
   --color-border: var(--border);
-  --color-ring: var(--ring);
-  --font-sans: var(--font-sans);
+  --color-border-strong: var(--border-strong);
+  --color-emerald-accent: var(--emerald-accent);
+  --color-emerald-soft: var(--emerald-soft);
+  --color-blue-accent: var(--blue-accent);
+  --color-blue-soft: var(--blue-soft);
+  --color-danger: var(--danger);
+  --color-danger-soft: var(--danger-soft);
+  --color-muted: var(--surface);
+  --color-muted-foreground: var(--text-muted);
+  --color-ring: var(--emerald-accent);
+
+  --font-display: var(--font-display), "Space Grotesk", system-ui, sans-serif;
+  --font-sans: var(--font-sans), Inter, system-ui, sans-serif;
+  --font-mono: var(--font-mono), "JetBrains Mono", ui-monospace, monospace;
+
   --radius-lg: var(--radius);
   --radius-xl: calc(var(--radius) + 4px);
   --radius-2xl: calc(var(--radius) + 8px);
 }
 
 :root {
-  --radius: 0.625rem;
-  --background: oklch(0.145 0 0);
-  --foreground: oklch(0.985 0 0);
-  --card: oklch(0.205 0 0);
-  --card-foreground: oklch(0.985 0 0);
-  --muted: oklch(0.269 0 0);
-  --muted-foreground: oklch(0.708 0 0);
-  --border: oklch(1 0 0 / 10%);
-  --ring: oklch(0.556 0 0);
+  --radius: 0.75rem;
+
+  /* GreenLabs Dark Studio Palette */
+  --canvas: #05070A;
+  --surface: #0B0F17;
+  --card: #0F1520;
+  --elevated: #161F2E;
+  --border: #1E293B;
+  --border-strong: #334155;
+
+  --emerald-accent: #37FF94;
+  --emerald-soft: #0D2B1F;
+  --blue-accent: #53A8FF;
+  --blue-soft: #0E223B;
+  --danger: #FF4D5A;
+  --danger-soft: #2D1218;
+
+  --text-primary: #F4FFF8;
+  --text-secondary: #94A3B8;
+  --text-muted: #64748B;
 }
 
 @layer base {
   * {
-    @apply border-border;
+    border-color: var(--border);
   }
 
   html {
     -webkit-text-size-adjust: 100%;
+    background-color: var(--canvas);
+    color: var(--text-primary);
+    overflow-x: clip;
   }
 
   body {
-    @apply bg-background text-foreground antialiased;
+    background-color: var(--canvas);
+    color: var(--text-primary);
     font-family: var(--font-sans), Inter, system-ui, sans-serif;
-    overflow-x: hidden;
-    /* Sem "puxar pra atualizar" durante uma chamada. */
+    overflow-x: clip;
     overscroll-behavior-y: none;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: var(--font-display), "Space Grotesk", system-ui, sans-serif;
+  }
+
+  code, pre, .font-mono {
+    font-family: var(--font-mono), "JetBrains Mono", ui-monospace, monospace;
   }
 
   /* Campos abaixo de 16px fazem o iOS dar zoom sozinho ao focar. */
@@ -63,14 +99,21 @@
 }
 
 .text-gradient {
-  background: linear-gradient(to right, #ffffff, #22c55e);
+  background: linear-gradient(120deg, #F4FFF8 0%, #37FF94 55%, #53A8FF 100%);
   -webkit-background-clip: text;
   background-clip: text;
   -webkit-text-fill-color: transparent;
 }
 
-.green-glow {
-  box-shadow: 0 0 20px rgba(34, 197, 94, 0.2);
+.studio-grid {
+  background-image:
+    linear-gradient(rgba(148, 163, 184, 0.04) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(148, 163, 184, 0.04) 1px, transparent 1px);
+  background-size: 56px 56px;
+}
+
+.emerald-glow {
+  box-shadow: 0 0 32px rgba(55, 255, 148, 0.22);
 }
 
 ::-webkit-scrollbar {
@@ -78,14 +121,14 @@
   height: 8px;
 }
 ::-webkit-scrollbar-track {
-  background: #050505;
+  background: #05070A;
 }
 ::-webkit-scrollbar-thumb {
-  background: #1a1a1a;
+  background: #1E293B;
   border-radius: 4px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #22c55e;
+  background: #37FF94;
 }
 
 @media (prefers-reduced-motion: reduce) {

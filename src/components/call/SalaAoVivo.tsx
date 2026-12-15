@@ -1,20 +1,30 @@
 'use client';
 
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import Image from 'next/image';
 import {
   Camera,
   Check,
   Columns2,
   Grid2x2,
+  Headphones,
   Link2,
   Loader2,
   LogOut,
+  Maximize2,
+  Mic,
+  MicOff,
   MonitorPlay,
+  MonitorSpeaker,
   MonitorUp,
+  PictureInPicture2,
+  Radio,
   Settings,
+  SlidersHorizontal,
   Square,
   Users,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import {
@@ -22,13 +32,258 @@ import {
   QUALIDADES,
   pegarModoAudio,
   soDaParaAssistir,
+  suportaSinkId,
+  type HTMLMediaElementWithSink,
   type ParticipanteFormatado,
 } from '@/lib/webrtc';
+import { useAudioLevel } from '@/lib/audioMixer';
 import type { StreamNaTela } from '@/lib/useCall';
 import { cn } from '@/lib/utils';
 
-function Video({ stream, mudo }: { stream: MediaStream; mudo: boolean }) {
-  const ref = useRef<HTMLVideoElement>(null);
+type AudioControl = {
+  volume: number;
+  muted: boolean;
+};
+
+function AudioLevelBar({
+  stream,
+  ativo,
+  cor = 'emerald',
+}: {
+  stream: MediaStream | null;
+  ativo: boolean;
+  cor?: 'emerald' | 'blue';
+}) {
+  const nivel = useAudioLevel(stream, ativo);
+  const pct = Math.round(nivel * 100);
+
+  return (
+    <div
+      className="h-1.5 w-full rounded-full bg-[#161F2E] overflow-hidden"
+      aria-hidden="true"
+    >
+      <div
+        className={cn(
+          'h-full rounded-full transition-[width] duration-75',
+          cor === 'blue'
+            ? 'bg-gradient-to-r from-[#53A8FF] to-[#37FF94]'
+            : 'bg-gradient-to-r from-[#37FF94] via-[#37FF94] to-amber-300'
+        )}
+        style={{ width: `${pct}%` }}
+      />
+    </div>
+  );
+}
+
+function VideoTile({
+  item,
+  fixada,
+  audioCtrl,
+  masterVolume,
+  masterMuted,
+  sinkId,
+  onFixar,
+  onVolumeChange,
+  onToggleMute,
+  onEncerrar,
+}: {
+  item: StreamNaTela;
+  fixada: boolean;
+  audioCtrl: AudioControl;
+  masterVolume: number;
+  masterMuted: boolean;
+  sinkId: string;
+  onFixar: () => void;
+  onVolumeChange: (v: number) => void;
+  onToggleMute: () => void;
+  onEncerrar?: () => void;
+}) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
+
+  useEffect(() => {
+    const el = videoRef.current;
+    if (el && el.srcObject !== item.stream) el.srcObject = item.stream;
+    return () => {
+      if (el) el.srcObject = null;
+    };
+  }, [item.stream]);
+
+  useEffect(() => {
+    const el = videoRef.current;
+    if (!el || item.local) return;
+    const efetivo = masterMuted || audioCtrl.muted ? 0 : audioCtrl.volume * masterVolume;
+    el.volume = Math.max(0, Math.min(1, efetivo));
+    el.muted = masterMuted || audioCtrl.muted;
+  }, [audioCtrl.muted, audioCtrl.volume, item.local, masterMuted, masterVolume]);
+
+  useEffect(() => {
+    const el = videoRef.current as HTMLMediaElementWithSink | null;
+    if (!el || item.local || !el.setSinkId) return;
+    if (sinkId) {
+      void el.setSinkId(sinkId).catch(() => {});
+    } else if (el.sinkId) {
+      void el.setSinkId('').catch(() => {});
+    }
+  }, [item.local, sinkId]);
+
+  const abrirFullscreen = () => {
+    const target = containerRef.current ?? videoRef.current;
+    if (!target) return;
+    if (document.fullscreenElement) {
+      void document.exitFullscreen().catch(() => {});
+    } else {
+      void target.requestFullscreen?.().catch(() => {});
+    }
+  };
+
+  const abrirPiP = async () => {
+    const el = videoRef.current;
+    if (!el) return;
+    try {
+      if (document.pictureInPictureElement === el) {
+        await document.exitPictureInPicture();
+      } else if (document.pictureInPictureEnabled) {
+        await el.requestPictureInPicture();
+      }
+    } catch {}
+  };
+
+  const temAudioRemoto = !item.local && item.stream.getAudioTracks().length > 0;
+  const silenciado = masterMuted || audioCtrl.muted || audioCtrl.volume === 0;
+
+  return (
+    <div
+      ref={containerRef}
+      className={cn(
+        'group relative overflow-hidden rounded-2xl border bg-[#05070A] aspect-video transition-colors',
+        fixada ? 'border-[#37FF94]/70 shadow-[0_0_24px_rgba(55,255,148,0.12)]' : 'border-[#1E293B]'
+      )}
+    >
+      <video
+        ref={videoRef}
+        className="w-full h-full object-contain block"
+        autoPlay
+        playsInline
+        muted={item.local || masterMuted || audioCtrl.muted}
+      />
+
+      {/* Clique no vídeo fixa ou desafixa no palco */}
+      <button
+        type="button"
+        onClick={onFixar}
+        title={fixada ? 'Desafixar' : 'Ver esta tela na frente'}
+        aria-label={fixada ? `Desafixar ${item.nome}` : `Ver ${item.nome} na frente`}
+        aria-pressed={fixada}
+        className="absolute inset-0 w-full h-full cursor-pointer"
+      />
+
+      {/* Top-left badge */}
+      {fixada && (
+        <span className="absolute left-3 top-3 px-2.5 py-1 rounded-lg bg-[#37FF94] text-[#05070A] font-mono text-[10px] font-bold uppercase tracking-wider pointer-events-none">
+          fixada
+        </span>
+      )}
+
+      {/* Top-right: close button for local streams */}
+      {item.local && onEncerrar && (
+        <button
+          type="button"
+          onClick={onEncerrar}
+          title="Encerrar esta transmissão"
+          aria-label={`Encerrar ${item.nome}`}
+          className="absolute top-3 right-3 z-10 grid place-items-center w-9 h-9 rounded-xl bg-[#2D1218]/90 backdrop-blur-md text-[#FF4D5A] border border-[#FF4D5A]/40 transition-colors hover:bg-[#FF4D5A] hover:text-[#05070A]"
+        >
+          <X size={16} />
+        </button>
+      )}
+
+      {/* Bottom-left label & resolution */}
+      <span className="absolute left-2.5 sm:left-3 bottom-2.5 sm:bottom-3 max-w-[52%] sm:max-w-[55%] inline-flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1 sm:py-1.5 rounded-xl bg-[#05070A]/80 border border-[#1E293B] backdrop-blur-md text-[#37FF94] text-[11px] sm:text-xs font-semibold pointer-events-none">
+        {item.kind === 'camera' ? (
+          <Camera size={13} className="shrink-0" aria-hidden="true" />
+        ) : (
+          <MonitorPlay size={13} className="shrink-0" aria-hidden="true" />
+        )}
+        <span className="truncate text-[#F4FFF8]">{item.nome}</span>
+        <Resolucao stream={item.stream} />
+      </span>
+
+      {/* Bottom-right overlay controls: Volume + PiP + Fullscreen */}
+      <div
+        className="absolute right-2.5 sm:right-3 bottom-2.5 sm:bottom-3 z-10 flex items-center gap-1 sm:gap-1.5 px-1.5 sm:px-2 py-1 sm:py-1.5 rounded-xl bg-[#05070A]/85 border border-[#1E293B] backdrop-blur-md opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100 transition-opacity"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {temAudioRemoto && (
+          <div className="flex items-center gap-1 sm:gap-1.5 pr-1 border-r border-[#1E293B]">
+            <button
+              type="button"
+              onClick={onToggleMute}
+              title={silenciado ? 'Ativar som' : 'Silenciar esta transmissão'}
+              aria-label={silenciado ? `Ativar som de ${item.nome}` : `Silenciar ${item.nome}`}
+              className={cn(
+                'grid place-items-center w-7 h-7 rounded-lg transition-colors',
+                silenciado
+                  ? 'text-[#FF4D5A] bg-[#2D1218]'
+                  : 'text-[#94A3B8] hover:text-[#F4FFF8] hover:bg-[#161F2E]'
+              )}
+            >
+              {silenciado ? (
+                <VolumeX size={14} aria-hidden="true" />
+              ) : (
+                <Volume2 size={14} aria-hidden="true" />
+              )}
+            </button>
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.05}
+              value={silenciado ? 0 : audioCtrl.volume}
+              onChange={(e) => onVolumeChange(Number(e.target.value))}
+              aria-label={`Volume de ${item.nome}`}
+              className="hidden xs:block sm:block w-14 sm:w-20 accent-[#37FF94] cursor-pointer h-1.5"
+            />
+          </div>
+        )}
+
+        <button
+          type="button"
+          onClick={() => void abrirPiP()}
+          title="Picture-in-Picture (PiP)"
+          aria-label={`Abrir ${item.nome} em Picture-in-Picture`}
+          className="grid place-items-center w-7 h-7 rounded-lg text-[#94A3B8] hover:text-[#53A8FF] hover:bg-[#161F2E] transition-colors"
+        >
+          <PictureInPicture2 size={14} aria-hidden="true" />
+        </button>
+
+        <button
+          type="button"
+          onClick={abrirFullscreen}
+          title="Tela cheia"
+          aria-label={`Abrir ${item.nome} em tela cheia`}
+          className="grid place-items-center w-7 h-7 rounded-lg text-[#94A3B8] hover:text-[#37FF94] hover:bg-[#161F2E] transition-colors"
+        >
+          <Maximize2 size={14} aria-hidden="true" />
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function AudioPlayer({
+  stream,
+  volume,
+  muted,
+  sinkId,
+}: {
+  stream: MediaStream;
+  volume: number;
+  muted: boolean;
+  sinkId: string;
+}) {
+  const ref = useRef<HTMLAudioElement>(null);
+
   useEffect(() => {
     const el = ref.current;
     if (el && el.srcObject !== stream) el.srcObject = stream;
@@ -36,26 +291,27 @@ function Video({ stream, mudo }: { stream: MediaStream; mudo: boolean }) {
       if (el) el.srcObject = null;
     };
   }, [stream]);
-  return (
-    <video
-      ref={ref}
-      className="w-full h-full object-contain block"
-      autoPlay
-      playsInline
-      muted={mudo}
-      disablePictureInPicture
-    />
-  );
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.volume = Math.max(0, Math.min(1, volume));
+    el.muted = muted;
+  }, [muted, volume]);
+
+  useEffect(() => {
+    const el = ref.current as HTMLMediaElementWithSink | null;
+    if (!el || !el.setSinkId) return;
+    if (sinkId) {
+      void el.setSinkId(sinkId).catch(() => {});
+    } else if (el.sinkId) {
+      void el.setSinkId('').catch(() => {});
+    }
+  }, [sinkId]);
+
+  return <audio ref={ref} autoPlay playsInline />;
 }
 
-/**
- * A resolução real que está chegando, lida da própria faixa.
- *
- * Não vem do `stream-meta`: aquilo é o que quem transmite PEDIU, e o navegador
- * entrega o que consegue - quem escolhe 1080p e compartilha uma janela de
- * 1280x720 transmite 1280x720. Mostrar o pedido em vez do recebido faria o
- * rótulo mentir justamente para quem está conferindo a qualidade.
- */
 function Resolucao({ stream }: { stream: MediaStream }) {
   const [texto, setTexto] = useState('');
 
@@ -71,20 +327,23 @@ function Resolucao({ stream }: { stream: MediaStream }) {
     };
 
     ler();
-    // A resolução muda quando quem transmite troca de janela, e no início ela
-    // costuma vir zerada enquanto o primeiro quadro não chegou.
     const relogio = window.setInterval(ler, 2000);
     return () => window.clearInterval(relogio);
   }, [stream]);
 
   if (!texto) return null;
-  return <span className="text-zinc-400 font-medium shrink-0">{texto}</span>;
+  return (
+    <span className="hidden sm:inline font-mono text-[11px] text-[#94A3B8] shrink-0">
+      {texto}
+    </span>
+  );
 }
 
 type Props = {
   nome: string;
   servidor: string;
   sala: string;
+  modoSfu: boolean;
   pingMs: number;
   reconectando: boolean;
   streams: StreamNaTela[];
@@ -92,46 +351,74 @@ type Props = {
   temTela: boolean;
   modoAudio: string;
   qualidade: string;
+  cameraId: string;
+  micId: string;
+  micAtivo: boolean;
+  micMudo: boolean;
+  micGain: number;
+  micStream: MediaStream | null;
+  telaComAudioAtiva: boolean;
+  telaAudioMudo: boolean;
+  telaAudioGain: number;
+  telaAudioStream: MediaStream | null;
+  temMicSomente: boolean;
   aviso: string;
   onModoAudioChange: (id: string) => void;
   onQualidadeChange: (id: string) => void;
-  onCompartilharTela: () => void;
+  onCameraIdChange: (id: string) => void;
+  onMicIdChange: (id: string) => void;
+  onCompartilharTela: (qualidadeEscolhida?: string, modoAudioEscolhido?: string) => void;
   onLigarCamera: () => void;
+  onAlternarMicrofone: () => void;
+  onMicGainChange: (v: number) => void;
+  onAlternarAudioTela: () => void;
+  onTelaAudioGainChange: (v: number) => void;
+  onDesligarMicSomente: () => void;
   onEncerrarStream: (id: string) => void;
   onSair: () => void;
   onFecharAviso: () => void;
 };
 
-/** As tres divisoes do palco, como no aplicativo nativo. */
 const DIVISOES = [
   { quantas: 1, Icone: Square, titulo: 'Uma tela' },
   { quantas: 2, Icone: Columns2, titulo: 'Duas telas' },
   { quantas: 4, Icone: Grid2x2, titulo: 'Quatro telas' },
 ] as const;
 
-const acao =
-  'flex-1 flex flex-col items-center justify-center gap-1.5 min-h-[58px] rounded-xl ' +
-  'text-[11px] font-black uppercase tracking-wider transition-colors ' +
-  // Em telas maiores vira uma linha compacta, com largura pelo conteúdo.
-  'sm:flex-none sm:flex-row sm:gap-2 sm:px-5 sm:min-h-[46px]';
+const acaoDock =
+  'flex-1 min-w-0 flex flex-col items-center justify-center gap-1 min-h-[52px] px-1 rounded-xl ' +
+  'text-[10px] font-display font-bold uppercase tracking-wider transition-colors';
 
 const iconeDoTopo =
-  'grid place-items-center w-9 h-9 rounded-xl border border-white/10 bg-white/[0.03] ' +
-  'text-zinc-400 transition-colors hover:text-white hover:bg-white/[0.08] shrink-0';
+  'grid place-items-center w-9 h-9 rounded-xl border border-[#1E293B] bg-[#161F2E] ' +
+  'text-[#94A3B8] transition-colors hover:text-[#F4FFF8] hover:border-[#334155] shrink-0';
 
 const pastilha =
-  'px-3.5 py-2 rounded-lg border text-xs font-bold transition-colors text-left';
+  'px-3.5 py-2.5 rounded-xl border text-xs font-semibold transition-colors text-left';
 
-// Contexto seguro só se sabe no navegador. O `subscribe` não faz nada de
-// propósito: o protocolo da página não muda enquanto ela está aberta.
 const semInscricao = () => () => {};
 const inseguroNoCliente = () => soDaParaAssistir();
 const inseguroNoServidor = () => false;
+const sinkSuportadoCliente = () => suportaSinkId();
+const sinkSuportadoServidor = () => false;
+
+function inscreverViewportMobile(callback: () => void) {
+  if (typeof window === 'undefined') return () => {};
+  const mq = window.matchMedia('(max-width: 767px)');
+  mq.addEventListener('change', callback);
+  return () => mq.removeEventListener('change', callback);
+}
+const ehMobileCliente = () =>
+  typeof window !== 'undefined' && window.matchMedia('(max-width: 767px)').matches;
+const ehMobileServidor = () => false;
+
+const PADRAO_AUDIO: AudioControl = { volume: 1, muted: false };
 
 export default function SalaAoVivo({
   nome,
   servidor,
   sala,
+  modoSfu,
   pingMs,
   reconectando,
   streams,
@@ -139,48 +426,99 @@ export default function SalaAoVivo({
   temTela,
   modoAudio,
   qualidade,
+  cameraId,
+  micId,
+  micAtivo,
+  micMudo,
+  micGain,
+  micStream,
+  telaComAudioAtiva,
+  telaAudioMudo,
+  telaAudioGain,
+  telaAudioStream,
+  temMicSomente,
   aviso,
   onModoAudioChange,
   onQualidadeChange,
+  onCameraIdChange,
+  onMicIdChange,
   onCompartilharTela,
   onLigarCamera,
+  onAlternarMicrofone,
+  onMicGainChange,
+  onAlternarAudioTela,
+  onTelaAudioGainChange,
+  onDesligarMicSomente,
   onEncerrarStream,
   onSair,
   onFecharAviso,
 }: Props) {
   const [painelAberto, setPainelAberto] = useState(false);
   const [configAberta, setConfigAberta] = useState(false);
+  const [mixerAberto, setMixerAberto] = useState(false);
+  const [compartilharAberto, setCompartilharAberto] = useState(false);
   const [divisoes, setDivisoes] = useState(1);
   const [fixada, setFixada] = useState<string | null>(null);
   const [copiado, setCopiado] = useState(false);
+  const [volumes, setVolumes] = useState<Record<string, AudioControl>>({});
+  const [masterVolume, setMasterVolume] = useState(1);
+  const [masterMuted, setMasterMuted] = useState(false);
+  const [sinkId, setSinkId] = useState('');
+  const [cameras, setCameras] = useState<MediaDeviceInfo[]>([]);
+  const [mics, setMics] = useState<MediaDeviceInfo[]>([]);
+  const [saidasAudio, setSaidasAudio] = useState<MediaDeviceInfo[]>([]);
+
   const total = participantes.length + 1;
-
-  // Só existe resposta no navegador, então o HTML estático sai como "dá para
-  // transmitir" e o aviso aparece na hidratação, se for o caso.
   const soAssiste = useSyncExternalStore(semInscricao, inseguroNoCliente, inseguroNoServidor);
+  const podeEscolherSaida = useSyncExternalStore(
+    semInscricao,
+    sinkSuportadoCliente,
+    sinkSuportadoServidor
+  );
+  const ehMobile = useSyncExternalStore(
+    inscreverViewportMobile,
+    ehMobileCliente,
+    ehMobileServidor
+  );
 
-  // Só quem tem imagem ocupa o palco. O servidor retransmissor entrega uma
-  // faixa de áudio mesmo sem ninguém falando, e ela virava um quadro
-  // "Participante - áudio" tomando uma vaga - inclusive depois de parar a tela,
-  // o que fazia parecer que não tinha parado. O áudio continua tocando, num
-  // player fora da tela.
+  // Enumera câmeras, microfones e saídas de áudio quando Configurações ou Mixer abre.
+  useEffect(() => {
+    if (
+      (!configAberta && !mixerAberto) ||
+      typeof navigator === 'undefined' ||
+      !navigator.mediaDevices?.enumerateDevices
+    ) {
+      return;
+    }
+    let ativo = true;
+    const listar = async () => {
+      try {
+        const devices = await navigator.mediaDevices.enumerateDevices();
+        if (!ativo) return;
+        setCameras(devices.filter((d) => d.kind === 'videoinput'));
+        setMics(devices.filter((d) => d.kind === 'audioinput'));
+        setSaidasAudio(devices.filter((d) => d.kind === 'audiooutput'));
+      } catch {}
+    };
+    void listar();
+    navigator.mediaDevices.addEventListener?.('devicechange', listar);
+    return () => {
+      ativo = false;
+      navigator.mediaDevices.removeEventListener?.('devicechange', listar);
+    };
+  }, [configAberta, mixerAberto]);
+
   const comImagem = streams.filter((s) => s.temVideo);
   const soSom = streams.filter((s) => !s.temVideo && !s.local);
+  const remotosComAudio = useMemo(
+    () => streams.filter((s) => !s.local && s.stream.getAudioTracks().length > 0),
+    [streams]
+  );
 
-  // A sua própria tela não disputa vaga com a dos outros.
-  //
-  // Ela entrava na mesma fila, então quem transmitia com divisão 1 via a si
-  // mesmo e não via mais ninguém - você já está olhando a sua tela, ela é a
-  // única imagem na sala que não te interessa. Só aparece quando não há mais
-  // nada, para o palco não ficar dizendo "ninguém transmitindo" enquanto você
-  // transmite.
   const dosOutros = comImagem.filter((s) => !s.local);
   const minhas = comImagem.filter((s) => s.local);
   const candidatas = dosOutros.length > 0 ? dosOutros : minhas;
 
-  // Fixar põe a escolhida na frente. Sem isso a ordem era a de chegada e não
-  // havia como ver UMA tela específica: com divisão 1 você via a primeira que
-  // apareceu, e ponto.
   const ordenadas = fixada
     ? [
         ...candidatas.filter((s) => s.id === fixada),
@@ -188,17 +526,49 @@ export default function SalaAoVivo({
       ]
     : candidatas;
 
-  const visiveis = ordenadas.slice(0, divisoes);
-  const vagas = Math.max(0, divisoes - visiveis.length);
+  // No celular (< 768px), sempre 1 slot no palco para não desperdiçar espaço.
+  const divisoesEfetivas = ehMobile ? 1 : divisoes;
+  const visiveis = ordenadas.slice(0, divisoesEfetivas);
+  const vagas = Math.max(0, divisoesEfetivas - visiveis.length);
   const escondidas = ordenadas.length - visiveis.length;
 
-  /**
-   * Copia o link que leva direto a esta sala.
-   *
-   * O nome NÃO vai no link: ele é de quem convida, e quem recebe precisa
-   * escolher o próprio. Vão só o servidor e a sala, que é o que a outra pessoa
-   * não tem como adivinhar.
-   */
+  // Mapa de quem está transmitindo para exibir na lista de participantes.
+  const streamsPorPeer = useMemo(() => {
+    const mapa = new Map<string, Array<'screen' | 'camera' | 'mic'>>();
+    for (const s of streams) {
+      const chave = s.local ? '__local__' : s.peerId;
+      if (!chave) continue;
+      const tipo: 'screen' | 'camera' | 'mic' =
+        s.kind ?? (s.temVideo ? 'screen' : 'mic');
+      const lista = mapa.get(chave) ?? [];
+      if (!lista.includes(tipo)) lista.push(tipo);
+      mapa.set(chave, lista);
+    }
+    return mapa;
+  }, [streams]);
+
+  const pegarAudio = (id: string): AudioControl => volumes[id] ?? PADRAO_AUDIO;
+
+  const alterarVolume = (id: string, volume: number) => {
+    setVolumes((prev) => ({
+      ...prev,
+      [id]: { volume, muted: volume === 0 },
+    }));
+  };
+
+  const alternarMuteStream = (id: string) => {
+    setVolumes((prev) => {
+      const atual = prev[id] ?? PADRAO_AUDIO;
+      return {
+        ...prev,
+        [id]: {
+          volume: atual.volume === 0 ? 1 : atual.volume,
+          muted: !atual.muted,
+        },
+      };
+    });
+  };
+
   const copiarConvite = async () => {
     const url = new URL(window.location.origin + window.location.pathname);
     url.searchParams.set('servidor', servidor);
@@ -208,74 +578,90 @@ export default function SalaAoVivo({
       setCopiado(true);
       window.setTimeout(() => setCopiado(false), 2000);
     } catch {
-      // Área de transferência negada (contexto inseguro, ou o usuário
-      // recusou). Mostrar o link é melhor do que não fazer nada.
       window.prompt('Copie o link do convite:', url.toString());
     }
   };
 
   const gradeDoPalco =
-    divisoes === 1
-      ? 'grid-cols-1'
-      : divisoes === 2
-        ? 'grid-cols-1 sm:grid-cols-2'
-        : 'grid-cols-1 sm:grid-cols-2';
+    divisoesEfetivas === 1 ? 'grid-cols-1' : 'grid-cols-1 md:grid-cols-2';
+
+  const rotuloTipoStream = (tipo: 'screen' | 'camera' | 'mic') => {
+    if (tipo === 'screen') return 'Tela';
+    if (tipo === 'camera') return 'Câmera';
+    return 'Mic';
+  };
+
+  const modoAudioAtual = pegarModoAudio(modoAudio);
 
   return (
-    <div className="min-h-dvh flex flex-col">
-      {/*
-        Uma barra só, e compacta.
-        Antes a escolha de áudio e a de qualidade ocupavam duas faixas de
-        largura inteira acima do vídeo - a maior parte da tela era ajuste, e o
-        conteúdo, que é a imagem, começava lá embaixo. Ajuste é coisa que se
-        mexe uma vez; o lugar dele é atrás de um botão.
-      */}
-      <header className="flex items-center gap-2 mx-3 sm:mx-4 mt-3 px-3 py-2 rounded-2xl border border-white/10 bg-zinc-900/60 backdrop-blur-xl">
-        <Image src="/images/logo-96.png" alt="" width={24} height={24} className="object-contain shrink-0" />
+    <div className="min-h-dvh flex flex-col bg-[#05070A] text-[#F4FFF8]">
+      {/* Top Studio Header */}
+      <header className="flex items-center gap-1.5 sm:gap-2 mx-2.5 sm:mx-4 mt-2.5 sm:mt-3 px-2.5 sm:px-3 py-2 rounded-2xl border border-[#1E293B] bg-[#0B0F17]/90 backdrop-blur-xl">
+        <Image
+          src="/images/logo-96.png"
+          alt="GreenLabs"
+          width={24}
+          height={24}
+          className="object-contain shrink-0 sm:w-[26px] sm:h-[26px]"
+        />
         <span
           className={cn(
             'w-2 h-2 rounded-full shrink-0',
-            reconectando ? 'bg-amber-400 animate-pulse' : 'bg-green-500'
+            reconectando ? 'bg-amber-400 animate-pulse' : 'bg-[#37FF94]'
           )}
           aria-label={reconectando ? 'reconectando' : 'conectado'}
         />
 
-        {/*
-          O convite: a sala em destaque e um botão que copia o link pronto.
-          Passar "entra no meu servidor, o endereço é tal, a sala é tal" por
-          mensagem é onde a maioria das chamadas morre - o link resolve isso com
-          um clique, e quem abre já cai na tela de entrar com tudo preenchido.
-        */}
+        {/* Room invite pill */}
         <button
+          type="button"
           onClick={copiarConvite}
           title="Copiar link do convite"
           className={cn(
-            // No celular ocupa o espaço que sobra: espremido entre as divisões
-            // e o ping, o nome da sala virava um traço - e ele é justamente o
-            // que a pessoa precisa ler para passar o convite adiante.
-            'ml-1 inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border text-xs font-black transition-colors min-w-0 flex-1 sm:flex-none',
+            'inline-flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1.5 rounded-xl border text-xs font-display font-bold transition-colors min-w-0 flex-1 md:flex-none',
             copiado
-              ? 'border-green-500/40 bg-green-500/10 text-green-400'
-              : 'border-white/10 bg-white/[0.03] text-zinc-300 hover:text-white hover:bg-white/[0.08]'
+              ? 'border-[#37FF94]/50 bg-[#0D2B1F] text-[#37FF94]'
+              : 'border-[#1E293B] bg-[#0F1520] text-[#F4FFF8] hover:border-[#334155]'
           )}
         >
-          {copiado ? <Check size={14} aria-hidden="true" /> : <Link2 size={14} aria-hidden="true" />}
-          <span className="truncate max-w-[9rem] sm:max-w-[14rem]">
-            {copiado ? 'Link copiado' : sala}
+          {copiado ? (
+            <Check size={13} className="shrink-0" aria-hidden="true" />
+          ) : (
+            <Link2 size={13} className="text-[#37FF94] shrink-0" aria-hidden="true" />
+          )}
+          <span className="truncate max-w-[6.5rem] sm:max-w-[13rem]">
+            {copiado ? 'Copiado' : sala}
           </span>
         </button>
 
-        {/* Divisão do palco: três botões grudados num trilho só. Escondida no
-            celular, onde a grade é de uma coluna e o espaço faz falta ao nome
-            da sala. */}
+        {/* Connection mode badge */}
+        <span
+          title={
+            modoSfu
+              ? 'Conectado pelo servidor da sala'
+              : 'Conexão direta entre quem está na sala'
+          }
+          className={cn(
+            'inline-flex items-center gap-1 px-2 sm:px-2.5 py-1 rounded-lg border font-mono text-[10px] font-bold uppercase tracking-wider shrink-0',
+            modoSfu
+              ? 'border-[#53A8FF]/40 bg-[#0E223B] text-[#53A8FF]'
+              : 'border-[#37FF94]/35 bg-[#0D2B1F] text-[#37FF94]'
+          )}
+        >
+          <Radio size={10} aria-hidden="true" />
+          {modoSfu ? 'Servidor' : 'Direto'}
+        </span>
+
+        {/* Stage layout switcher (desktop >= 768px) */}
         <div
-          className="hidden sm:flex gap-0.5 p-0.5 rounded-xl border border-white/10 bg-white/[0.03]"
+          className="hidden md:flex gap-0.5 p-0.5 rounded-xl border border-[#1E293B] bg-[#0F1520]"
           role="group"
           aria-label="Divisão da tela"
         >
           {DIVISOES.map(({ quantas, Icone, titulo }) => (
             <button
               key={quantas}
+              type="button"
               onClick={() => setDivisoes(quantas)}
               title={titulo}
               aria-label={titulo}
@@ -283,8 +669,8 @@ export default function SalaAoVivo({
               className={cn(
                 'grid place-items-center w-8 h-8 rounded-[0.6rem] transition-colors',
                 divisoes === quantas
-                  ? 'bg-green-500/15 text-green-400'
-                  : 'text-zinc-500 hover:text-zinc-200 hover:bg-white/5'
+                  ? 'bg-[#0D2B1F] text-[#37FF94]'
+                  : 'text-[#64748B] hover:text-[#F4FFF8] hover:bg-[#161F2E]'
               )}
             >
               <Icone size={15} aria-hidden="true" />
@@ -292,24 +678,25 @@ export default function SalaAoVivo({
           ))}
         </div>
 
+        <div className="flex-1 hidden md:block" />
+
+        {/* Ping / Reconnecting (visible on mobile too!) */}
         {reconectando ? (
-          <span className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full border border-amber-500/30 bg-amber-500/10 text-amber-300 text-xs font-bold shrink-0">
-            <Loader2 size={13} className="animate-spin" aria-hidden="true" />
+          <span className="inline-flex items-center gap-1.5 px-2 sm:px-3 py-1.5 rounded-xl border border-amber-500/35 bg-amber-500/10 text-amber-300 font-mono text-[11px] sm:text-xs font-bold shrink-0">
+            <Loader2 size={12} className="animate-spin" aria-hidden="true" />
             <span className="hidden sm:inline">Reconectando…</span>
           </span>
         ) : (
-          <span className="hidden sm:block px-3 py-1.5 rounded-full border border-white/10 bg-white/[0.03] text-green-400 text-xs font-black shrink-0">
-            {pingMs > 0 ? `${pingMs}ms` : '-'}
+          <span className="inline-flex items-center px-2 sm:px-3 py-1.5 rounded-xl border border-[#1E293B] bg-[#0F1520] text-[#37FF94] font-mono text-[11px] sm:text-xs font-bold tabular-nums shrink-0">
+            {pingMs > 0 ? `${pingMs}ms` : '—'}
           </span>
         )}
 
-        {/* No monitor as ações moram aqui em cima, junto da configuração. A
-            barra de baixo existia para o polegar no celular; num monitor ela
-            era uma segunda barra ocupando altura para repetir o que cabe
-            nesta. Abaixo de sm ela reaparece e este bloco some. */}
-        <div className="hidden sm:flex items-center gap-1.5 shrink-0">
+        {/* Desktop controls (>= 768px) */}
+        <div className="hidden md:flex items-center gap-1.5 shrink-0">
           <button
-            onClick={onCompartilharTela}
+            type="button"
+            onClick={() => setCompartilharAberto(true)}
             disabled={!temTela}
             title={
               temTela
@@ -319,87 +706,141 @@ export default function SalaAoVivo({
                   : 'Não disponível neste navegador'
             }
             aria-label="Transmitir tela"
-            className={cn(iconeDoTopo, 'disabled:opacity-30 disabled:hover:bg-white/[0.03]')}
+            className={cn(iconeDoTopo, 'disabled:opacity-30')}
           >
             <MonitorUp size={16} aria-hidden="true" />
           </button>
 
           <button
+            type="button"
             onClick={onLigarCamera}
             disabled={soAssiste}
             title={soAssiste ? 'Precisa de HTTPS para acessar a câmera' : 'Ligar câmera'}
             aria-label="Ligar câmera"
-            className={cn(iconeDoTopo, 'disabled:opacity-30 disabled:hover:bg-white/[0.03]')}
+            className={cn(iconeDoTopo, 'disabled:opacity-30')}
           >
             <Camera size={16} aria-hidden="true" />
           </button>
 
           <button
+            type="button"
+            onClick={onAlternarMicrofone}
+            disabled={soAssiste}
+            title={
+              soAssiste
+                ? 'Precisa de HTTPS para acessar o microfone'
+                : !micAtivo
+                  ? 'Ligar microfone'
+                  : micMudo
+                    ? 'Desmutar microfone'
+                    : 'Mutar microfone'
+            }
+            aria-label={
+              !micAtivo ? 'Ligar microfone' : micMudo ? 'Desmutar microfone' : 'Mutar microfone'
+            }
+            className={cn(
+              iconeDoTopo,
+              'disabled:opacity-30',
+              micAtivo && !micMudo && 'border-[#37FF94]/50 bg-[#0D2B1F] text-[#37FF94]',
+              micAtivo && micMudo && 'border-[#FF4D5A]/50 bg-[#2D1218] text-[#FF4D5A]'
+            )}
+          >
+            {micAtivo && micMudo ? (
+              <MicOff size={16} aria-hidden="true" />
+            ) : (
+              <Mic size={16} aria-hidden="true" />
+            )}
+          </button>
+
+          {/* Studio Audio Mixer button */}
+          <button
+            type="button"
+            onClick={() => setMixerAberto(true)}
+            title="Mixer de Áudio (volumes, canais e saída)"
+            aria-label="Abrir Mixer de Áudio"
+            className={cn(
+              iconeDoTopo,
+              'relative',
+              masterMuted && 'border-[#FF4D5A]/50 bg-[#2D1218] text-[#FF4D5A]',
+              !masterMuted &&
+                (remotosComAudio.length > 0 || telaComAudioAtiva) &&
+                'border-[#53A8FF]/40 text-[#53A8FF]'
+            )}
+          >
+            {masterMuted ? (
+              <VolumeX size={16} aria-hidden="true" />
+            ) : (
+              <SlidersHorizontal size={16} aria-hidden="true" />
+            )}
+            {remotosComAudio.length > 0 && !masterMuted && (
+              <span className="absolute -top-1.5 -right-1.5 min-w-[17px] h-[17px] px-1 grid place-items-center rounded-full bg-[#53A8FF] text-[#05070A] font-mono text-[10px] font-bold">
+                {remotosComAudio.length}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
             onClick={() => setPainelAberto(true)}
-            title="Pessoas na sala"
-            aria-label="Pessoas"
+            title="Participantes na sala"
+            aria-label="Participantes"
             className={cn(iconeDoTopo, 'relative')}
           >
             <Users size={16} aria-hidden="true" />
-            <span className="absolute -top-1.5 -right-1.5 min-w-[16px] h-4 px-1 grid place-items-center rounded-full bg-green-500 text-black text-[10px] font-black">
+            <span className="absolute -top-1.5 -right-1.5 min-w-[17px] h-[17px] px-1 grid place-items-center rounded-full bg-[#37FF94] text-[#05070A] font-mono text-[10px] font-bold">
               {total}
             </span>
           </button>
 
           <button
+            type="button"
             onClick={() => setConfigAberta(true)}
-            title="Configuração"
-            aria-label="Configuração"
+            title="Configurações"
+            aria-label="Configurações"
             className={iconeDoTopo}
           >
             <Settings size={16} aria-hidden="true" />
           </button>
 
           <button
+            type="button"
             onClick={onSair}
             title="Sair da sala"
             aria-label="Sair"
-            className="grid place-items-center w-9 h-9 rounded-xl border border-red-500/30 bg-red-500/10 text-red-400 transition-colors hover:bg-red-500/20 hover:text-red-300 shrink-0"
+            className="grid place-items-center w-9 h-9 rounded-xl border border-[#FF4D5A]/35 bg-[#2D1218] text-[#FF4D5A] transition-colors hover:bg-[#FF4D5A] hover:text-[#05070A] shrink-0"
           >
             <LogOut size={16} aria-hidden="true" />
           </button>
         </div>
 
-        {/* No celular só a engrenagem fica em cima; o resto está ao alcance do
-            polegar, na barra de baixo. */}
+        {/* Mobile settings button (< 768px) */}
         <button
+          type="button"
           onClick={() => setConfigAberta(true)}
-          title="Configuração"
-          aria-label="Configuração"
-          className={cn(iconeDoTopo, 'sm:hidden')}
+          title="Configurações"
+          aria-label="Configurações"
+          className={cn(iconeDoTopo, 'md:hidden')}
         >
           <Settings size={16} aria-hidden="true" />
         </button>
       </header>
 
-      {/* Dito de saída, e não como erro depois do clique.
-          Numa página HTTP o navegador não expõe `navigator.mediaDevices`, então
-          transmitir é impossível aqui - e a mensagem que aparecia ao clicar
-          ("Não foi possível acessar a câmera ou o microfone") faz a pessoa
-          procurar defeito na webcam, que não tem nada a ver. */}
       {soAssiste && (
-        <div className="mx-3 sm:mx-4 mt-3 px-4 py-3 rounded-xl border border-amber-500/30 bg-amber-500/10">
-          <p className="text-amber-300 text-sm leading-relaxed">
-            <strong className="font-bold">Neste endereço você só assiste.</strong>{' '}
-            O navegador só libera captura de tela e câmera em páginas HTTPS. Para
-            transmitir, abra a versão HTTPS deste site - ou use o aplicativo de
-            desktop, que não tem essa limitação e ainda abre um túnel com
-            certificado para o seu servidor.
+        <div className="mx-2.5 sm:mx-4 mt-2.5 px-4 py-3 rounded-xl border border-amber-500/35 bg-amber-500/10">
+          <p className="text-amber-300 text-xs sm:text-sm leading-relaxed">
+            <strong className="font-bold">Neste endereço você só assiste.</strong> O navegador só
+            libera captura de tela, câmera e microfone em páginas HTTPS.
           </p>
         </div>
       )}
 
       {aviso && (
-        <div className="mx-3 sm:mx-4 mt-3 flex items-start justify-between gap-3 px-4 py-3 rounded-xl border border-red-500/30 bg-red-500/10">
-          <p className="text-red-300 text-sm leading-relaxed">{aviso}</p>
+        <div className="mx-2.5 sm:mx-4 mt-2.5 flex items-start justify-between gap-3 px-4 py-3 rounded-xl border border-[#FF4D5A]/40 bg-[#2D1218]">
+          <p className="text-[#FF4D5A] text-xs sm:text-sm leading-relaxed">{aviso}</p>
           <button
+            type="button"
             onClick={onFecharAviso}
-            className="text-red-300/70 hover:text-red-300 shrink-0"
+            className="text-[#FF4D5A]/70 hover:text-[#FF4D5A] shrink-0"
             aria-label="Fechar aviso"
           >
             <X size={16} />
@@ -407,165 +848,810 @@ export default function SalaAoVivo({
         </div>
       )}
 
-      <main className="flex-1 min-h-0 mx-3 sm:mx-4 my-3">
+      {/* Independent Local Audio Channels Status Bar (Mic & Screen Audio) */}
+      {(temMicSomente || telaComAudioAtiva) && (
+        <div className="mx-2.5 sm:mx-4 mt-2.5 flex flex-wrap items-center gap-2">
+          {temMicSomente && (
+            <div className="flex-1 min-w-[220px] px-3 py-2 rounded-xl border border-[#37FF94]/30 bg-[#0D2B1F]/60 flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-2 text-xs font-medium text-[#F4FFF8] min-w-0">
+                {micMudo ? (
+                  <MicOff size={14} className="text-[#FF4D5A] shrink-0" aria-hidden="true" />
+                ) : (
+                  <Mic size={14} className="text-[#37FF94] shrink-0" aria-hidden="true" />
+                )}
+                <span className="truncate">
+                  Mic {micMudo ? 'mutado' : `${Math.round(micGain * 100)}%`}
+                </span>
+              </span>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={onAlternarMicrofone}
+                  className="px-2.5 py-1 rounded-lg bg-[#161F2E] border border-[#1E293B] text-xs font-semibold text-[#F4FFF8] hover:border-[#334155]"
+                >
+                  {micMudo ? 'Desmutar' : 'Mutar'}
+                </button>
+                <button
+                  type="button"
+                  onClick={onDesligarMicSomente}
+                  className="px-2.5 py-1 rounded-lg bg-[#2D1218] border border-[#FF4D5A]/35 text-xs font-semibold text-[#FF4D5A] hover:bg-[#FF4D5A] hover:text-[#05070A]"
+                >
+                  Desligar
+                </button>
+              </div>
+            </div>
+          )}
+
+          {telaComAudioAtiva && (
+            <div className="flex-1 min-w-[220px] px-3 py-2 rounded-xl border border-[#53A8FF]/35 bg-[#0E223B]/60 flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-2 text-xs font-medium text-[#F4FFF8] min-w-0">
+                {telaAudioMudo ? (
+                  <VolumeX size={14} className="text-[#FF4D5A] shrink-0" aria-hidden="true" />
+                ) : (
+                  <MonitorSpeaker size={14} className="text-[#53A8FF] shrink-0" aria-hidden="true" />
+                )}
+                <span className="truncate">
+                  Áudio da tela {telaAudioMudo ? 'mutado' : `${Math.round(telaAudioGain * 100)}%`}
+                </span>
+              </span>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={onAlternarAudioTela}
+                  className="px-2.5 py-1 rounded-lg bg-[#161F2E] border border-[#1E293B] text-xs font-semibold text-[#F4FFF8] hover:border-[#334155]"
+                >
+                  {telaAudioMudo ? 'Ativar som' : 'Silenciar tela'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMixerAberto(true)}
+                  className="px-2.5 py-1 rounded-lg bg-[#0F1520] border border-[#53A8FF]/35 text-xs font-semibold text-[#53A8FF] hover:bg-[#53A8FF]/15"
+                >
+                  Mixer
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Stage */}
+      <main className="flex-1 min-h-0 mx-2.5 sm:mx-4 my-2.5 sm:my-3 flex flex-col gap-3">
         {visiveis.length === 0 ? (
-          <div className="h-full min-h-[45dvh] flex flex-col items-center justify-center gap-3 rounded-[1.75rem] border border-dashed border-white/10 text-center px-6 py-14">
-            <MonitorPlay size={34} className="text-zinc-700" aria-hidden="true" />
-            <p className="font-black text-white">Ninguém transmitindo ainda</p>
-            <p className="text-zinc-500 text-sm font-medium">
-              Compartilhe sua tela ou ligue a câmera para começar.
+          <div className="flex-1 min-h-[42dvh] flex flex-col items-center justify-center gap-3 rounded-3xl border border-dashed border-[#1E293B] bg-[#0B0F17]/50 text-center px-5 py-12">
+            <MonitorPlay size={36} className="text-[#334155]" aria-hidden="true" />
+            <p className="font-display font-bold text-base sm:text-lg text-[#F4FFF8]">
+              Ninguém transmitindo vídeo ainda
             </p>
+            <p className="text-[#94A3B8] text-xs sm:text-sm max-w-md">
+              Compartilhe sua tela, ligue a câmera ou ative o microfone para começar.
+            </p>
+            {temTela && (
+              <div className="mt-2 inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border border-[#37FF94]/25 bg-[#0D2B1F]/50 font-mono text-[11px] text-[#37FF94]">
+                <MonitorSpeaker size={13} aria-hidden="true" />
+                <span>Áudio da tela: {modoAudioAtual.badge}</span>
+                <button
+                  type="button"
+                  onClick={() => setConfigAberta(true)}
+                  className="underline text-[#F4FFF8] hover:text-[#37FF94] ml-1"
+                >
+                  trocar
+                </button>
+              </div>
+            )}
           </div>
         ) : (
           <div className={cn('grid gap-3', gradeDoPalco)}>
             {visiveis.map((item) => (
-              <div
+              <VideoTile
                 key={item.id}
-                className={cn(
-                  'group relative overflow-hidden rounded-[1.5rem] border bg-black aspect-video',
-                  fixada === item.id ? 'border-green-500/60' : 'border-white/10'
-                )}
-              >
-                <Video stream={item.stream} mudo={item.local} />
-
-                {/* Clicar no quadro escolhe qual tela fica na frente. É o que
-                    faltava para conseguir ver UMA tela específica: antes a
-                    ordem era a de chegada e não havia como mudar. */}
-                <button
-                  onClick={() => setFixada(fixada === item.id ? null : item.id)}
-                  title={fixada === item.id ? 'Desafixar' : 'Ver esta tela na frente'}
-                  aria-label={fixada === item.id ? `Desafixar ${item.nome}` : `Ver ${item.nome} na frente`}
-                  aria-pressed={fixada === item.id}
-                  className="absolute inset-0 w-full h-full cursor-pointer"
-                />
-
-                <span className="absolute left-3 bottom-3 max-w-[calc(100%-24px)] inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-black/75 backdrop-blur-sm text-green-400 text-xs font-bold pointer-events-none">
-                  {item.kind === 'camera' ? (
-                    <Camera size={13} aria-hidden="true" />
-                  ) : (
-                    <MonitorPlay size={13} aria-hidden="true" />
-                  )}
-                  <span className="truncate">{item.nome}</span>
-                  <Resolucao stream={item.stream} />
-                </span>
-
-                {fixada === item.id && (
-                  <span className="absolute left-3 top-3 px-2.5 py-1 rounded-lg bg-green-500/90 text-black text-[10px] font-black uppercase tracking-wider pointer-events-none">
-                    fixada
-                  </span>
-                )}
-                {item.local && (
-                  <button
-                    onClick={() => onEncerrarStream(item.id)}
-                    title="Encerrar esta transmissão"
-                    aria-label={`Encerrar ${item.nome}`}
-                    className="absolute top-3 right-3 grid place-items-center w-10 h-10 rounded-xl bg-black/70 backdrop-blur-sm text-red-300 border border-red-500/30 transition-colors hover:bg-red-500/25 hover:text-red-200"
-                  >
-                    <X size={17} />
-                  </button>
-                )}
-              </div>
+                item={item}
+                fixada={fixada === item.id}
+                audioCtrl={pegarAudio(item.id)}
+                masterVolume={masterVolume}
+                masterMuted={masterMuted}
+                sinkId={sinkId}
+                onFixar={() => setFixada(fixada === item.id ? null : item.id)}
+                onVolumeChange={(v) => alterarVolume(item.id, v)}
+                onToggleMute={() => alternarMuteStream(item.id)}
+                onEncerrar={item.local ? () => onEncerrarStream(item.id) : undefined}
+              />
             ))}
 
-            {Array.from({ length: vagas }).map((_, indice) => (
-              <div
-                key={`vaga-${indice}`}
-                className="hidden sm:flex aspect-video flex-col items-center justify-center gap-2 rounded-[1.5rem] border border-dashed border-white/10"
-              >
-                <MonitorPlay size={22} className="text-zinc-800" aria-hidden="true" />
-                <span className="text-zinc-700 text-xs font-bold">vaga livre</span>
-              </div>
-            ))}
+            {!ehMobile &&
+              Array.from({ length: vagas }).map((_, indice) => (
+                <div
+                  key={`vaga-${indice}`}
+                  className="hidden md:flex aspect-video flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-[#1E293B] bg-[#0B0F17]/40"
+                >
+                  <MonitorPlay size={22} className="text-[#334155]" aria-hidden="true" />
+                  <span className="font-mono text-[#64748B] text-xs">vaga livre</span>
+                </div>
+              ))}
           </div>
         )}
 
         {escondidas > 0 && (
-          <p className="mt-3 text-center text-xs text-zinc-600 font-medium">
-            {escondidas} fora do palco - aumente a divisão, ou clique numa tela para trazê-la à frente.
+          <p className="text-center font-mono text-xs text-[#64748B]">
+            +{escondidas} fora do palco — {ehMobile ? 'toque' : 'aumente a divisão ou clique'} em
+            uma tela para fixar.
           </p>
+        )}
+
+        {/* Remote audio-only streams with per-stream volume/mute */}
+        {soSom.length > 0 && (
+          <div className="flex flex-wrap gap-2">
+            {soSom.map((s) => {
+              const ctrl = pegarAudio(s.id);
+              const silenciado = masterMuted || ctrl.muted || ctrl.volume === 0;
+              const efetivo = masterMuted || ctrl.muted ? 0 : ctrl.volume * masterVolume;
+              return (
+                <div
+                  key={s.id}
+                  className="inline-flex items-center gap-2 px-3 py-2 rounded-xl border border-[#1E293B] bg-[#0F1520] max-w-full"
+                >
+                  <AudioPlayer
+                    stream={s.stream}
+                    volume={efetivo}
+                    muted={masterMuted || ctrl.muted}
+                    sinkId={sinkId}
+                  />
+                  <Mic size={13} className="text-[#37FF94] shrink-0" aria-hidden="true" />
+                  <span className="text-xs font-semibold text-[#F4FFF8] max-w-[8rem] sm:max-w-[10rem] truncate">
+                    {s.nome}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => alternarMuteStream(s.id)}
+                    aria-label={silenciado ? `Desmutar ${s.nome}` : `Mutar ${s.nome}`}
+                    className={cn(
+                      'p-1.5 rounded-lg transition-colors',
+                      silenciado
+                        ? 'text-[#FF4D5A] bg-[#2D1218]'
+                        : 'text-[#94A3B8] hover:text-[#F4FFF8]'
+                    )}
+                  >
+                    {silenciado ? <VolumeX size={13} /> : <Volume2 size={13} />}
+                  </button>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    value={silenciado ? 0 : ctrl.volume}
+                    onChange={(e) => alterarVolume(s.id, Number(e.target.value))}
+                    aria-label={`Volume de ${s.nome}`}
+                    className="w-16 accent-[#37FF94] cursor-pointer h-1.5"
+                  />
+                </div>
+              );
+            })}
+          </div>
         )}
       </main>
 
-      {/* Áudio sem imagem: continua tocando, mas não ocupa o palco. */}
-      {soSom.map((s) => (
-        <div key={s.id} className="hidden" aria-hidden="true">
-          <Video stream={s.stream} mudo={false} />
-        </div>
-      ))}
+      {/* Unified Floating Mobile Bottom Dock (< 768px) */}
+      <nav
+        aria-label="Controles da chamada"
+        className="md:hidden sticky bottom-0 z-30 px-2.5 pt-1 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
+      >
+        <div className="flex items-center gap-1 p-1.5 rounded-2xl border border-[#1E293B] bg-[#0B0F17]/95 backdrop-blur-xl shadow-[0_-10px_35px_rgba(0,0,0,0.75)]">
+          <button
+            type="button"
+            onClick={() => setCompartilharAberto(true)}
+            disabled={!temTela}
+            className={cn(
+              acaoDock,
+              'text-[#94A3B8] hover:text-[#F4FFF8] hover:bg-[#161F2E] disabled:opacity-30'
+            )}
+          >
+            <MonitorUp size={17} aria-hidden="true" />
+            Tela
+          </button>
 
-      {/* No celular a barra ocupa a largura toda, ao alcance do polegar. Num
-          monitor isso vira quatro botões gigantes, então ali ela encolhe e
-          centraliza. */}
-      <nav className="flex sm:hidden gap-2 mx-3 mb-3 p-2 rounded-2xl border border-white/10 bg-zinc-900/60 backdrop-blur-xl">
-        <button
-          onClick={onCompartilharTela}
-          disabled={!temTela}
-          title={temTela ? 'Transmitir tela' : soAssiste ? 'Precisa de HTTPS para transmitir a tela' : 'Não disponível neste navegador'}
-          className={cn(
-            acao,
-            'text-zinc-400 hover:text-white hover:bg-white/5 disabled:opacity-30 disabled:hover:bg-transparent'
-          )}
-        >
-          <MonitorUp size={19} aria-hidden="true" />
-          Tela
-        </button>
+          <button
+            type="button"
+            onClick={onLigarCamera}
+            disabled={soAssiste}
+            className={cn(
+              acaoDock,
+              'text-[#94A3B8] hover:text-[#F4FFF8] hover:bg-[#161F2E] disabled:opacity-30'
+            )}
+          >
+            <Camera size={17} aria-hidden="true" />
+            Câmera
+          </button>
 
-        <button
-          onClick={onLigarCamera}
-          disabled={soAssiste}
-          title={soAssiste ? 'Precisa de HTTPS para acessar a câmera' : 'Ligar câmera'}
-          className={cn(
-            acao,
-            'text-zinc-400 hover:text-white hover:bg-white/5 disabled:opacity-30 disabled:hover:bg-transparent'
-          )}
-        >
-          <Camera size={19} aria-hidden="true" />
-          Câmera
-        </button>
+          <button
+            type="button"
+            onClick={onAlternarMicrofone}
+            disabled={soAssiste}
+            className={cn(
+              acaoDock,
+              'disabled:opacity-30',
+              micAtivo && !micMudo
+                ? 'text-[#37FF94] bg-[#0D2B1F]'
+                : micAtivo && micMudo
+                  ? 'text-[#FF4D5A] bg-[#2D1218]'
+                  : 'text-[#94A3B8] hover:text-[#F4FFF8] hover:bg-[#161F2E]'
+            )}
+          >
+            {micAtivo && micMudo ? (
+              <MicOff size={17} aria-hidden="true" />
+            ) : (
+              <Mic size={17} aria-hidden="true" />
+            )}
+            {micAtivo && micMudo ? 'Mudo' : 'Mic'}
+          </button>
 
-        <button
-          onClick={() => setPainelAberto(true)}
-          className={cn(acao, 'text-zinc-400 hover:text-white hover:bg-white/5')}
-        >
-          <span className="relative grid place-items-center">
-            <Users size={19} aria-hidden="true" />
-            <span className="absolute -top-1.5 -right-2.5 min-w-[16px] h-4 px-1 grid place-items-center rounded-full bg-green-500 text-black text-[10px] font-black">
-              {total}
+          <button
+            type="button"
+            onClick={() => setMixerAberto(true)}
+            className={cn(
+              acaoDock,
+              masterMuted
+                ? 'text-[#FF4D5A] bg-[#2D1218]'
+                : 'text-[#94A3B8] hover:text-[#53A8FF] hover:bg-[#161F2E]'
+            )}
+          >
+            <span className="relative grid place-items-center">
+              {masterMuted ? (
+                <VolumeX size={17} aria-hidden="true" />
+              ) : (
+                <SlidersHorizontal size={17} aria-hidden="true" />
+              )}
+              {remotosComAudio.length > 0 && !masterMuted && (
+                <span className="absolute -top-1.5 -right-2.5 min-w-[15px] h-[15px] px-1 grid place-items-center rounded-full bg-[#53A8FF] text-[#05070A] font-mono text-[9px] font-bold">
+                  {remotosComAudio.length}
+                </span>
+              )}
             </span>
-          </span>
-          Pessoas
-        </button>
+            Mixer
+          </button>
 
-        <button onClick={onSair} className={cn(acao, 'text-red-400 hover:bg-red-500/10')}>
-          <LogOut size={19} aria-hidden="true" />
-          Sair
-        </button>
+          <button
+            type="button"
+            onClick={() => setPainelAberto(true)}
+            className={cn(acaoDock, 'text-[#94A3B8] hover:text-[#F4FFF8] hover:bg-[#161F2E]')}
+          >
+            <span className="relative grid place-items-center">
+              <Users size={17} aria-hidden="true" />
+              <span className="absolute -top-1.5 -right-2.5 min-w-[15px] h-[15px] px-1 grid place-items-center rounded-full bg-[#37FF94] text-[#05070A] font-mono text-[9px] font-bold">
+                {total}
+              </span>
+            </span>
+            Pessoas
+          </button>
+
+          <button
+            type="button"
+            onClick={onSair}
+            className={cn(acaoDock, 'text-[#FF4D5A] hover:bg-[#2D1218]')}
+          >
+            <LogOut size={17} aria-hidden="true" />
+            Sair
+          </button>
+        </div>
       </nav>
 
-      {configAberta && (
+      {/* Share Screen Modal (Quality + Screen Audio asked on-demand) */}
+      {compartilharAberto && (
         <div
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/70 backdrop-blur-sm p-4"
-          onClick={() => setConfigAberta(false)}
+          className="fixed inset-0 z-50 flex items-end md:items-center justify-center bg-black/75 backdrop-blur-sm sm:p-4"
+          onClick={() => setCompartilharAberto(false)}
         >
           <div
-            className="w-full max-w-lg max-h-[80dvh] overflow-y-auto rounded-[1.75rem] border border-white/10 bg-zinc-950"
+            className="w-full max-w-lg max-h-[88dvh] overflow-y-auto rounded-t-3xl md:rounded-3xl border border-[#1E293B] bg-[#0B0F17] pb-[env(safe-area-inset-bottom)]"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between gap-3 px-5 py-4 border-b border-white/10">
+            <div className="sticky top-0 z-10 flex items-center justify-between gap-3 px-5 py-4 border-b border-[#1E293B] bg-[#0B0F17]/95 backdrop-blur-md">
               <div className="flex items-center gap-3">
-                <span className="grid place-items-center w-9 h-9 rounded-xl bg-green-500/10 text-green-400 shrink-0">
-                  <Settings size={18} aria-hidden="true" />
+                <span className="grid place-items-center w-9 h-9 rounded-xl bg-[#0D2B1F] border border-[#37FF94]/35 text-[#37FF94] shrink-0">
+                  <MonitorUp size={18} aria-hidden="true" />
                 </span>
                 <div>
-                  <h2 className="font-black text-white leading-tight">Configuração</h2>
-                  <p className="text-xs text-zinc-500 font-medium">
-                    Vale para a próxima transmissão que você começar.
+                  <h2 className="font-display font-bold text-[#F4FFF8] leading-tight">
+                    Compartilhar tela
+                  </h2>
+                  <p className="text-xs text-[#64748B]">
+                    Escolha a qualidade e o áudio antes de selecionar a tela.
                   </p>
                 </div>
               </div>
               <button
+                type="button"
+                onClick={() => setCompartilharAberto(false)}
+                className="grid place-items-center w-9 h-9 rounded-xl text-[#94A3B8] hover:text-[#F4FFF8] hover:bg-[#161F2E] transition-colors shrink-0"
+                aria-label="Fechar"
+              >
+                <X size={17} />
+              </button>
+            </div>
+
+            <div className="p-5 flex flex-col gap-5">
+              {/* Quality selector */}
+              <section>
+                <label
+                  htmlFor="gl-share-quality"
+                  className="block font-mono text-[10px] font-semibold uppercase tracking-[0.2em] text-[#94A3B8] mb-2"
+                >
+                  Qualidade
+                </label>
+                <select
+                  id="gl-share-quality"
+                  value={qualidade}
+                  onChange={(e) => onQualidadeChange(e.target.value)}
+                  className="w-full px-3.5 py-3 rounded-xl bg-[#0F1520] border border-[#1E293B] text-sm font-medium text-[#F4FFF8] outline-none focus:border-[#37FF94]/60"
+                >
+                  {QUALIDADES.map((q) => (
+                    <option key={q.id} value={q.id} className="bg-[#0B0F17] text-[#F4FFF8]">
+                      {q.label}
+                    </option>
+                  ))}
+                </select>
+              </section>
+
+              {/* Screen Audio Mode */}
+              <section>
+                <h3 className="font-mono text-[10px] font-semibold uppercase tracking-[0.2em] text-[#94A3B8] mb-2.5">
+                  Áudio da tela
+                </h3>
+                <div className="flex flex-col gap-2">
+                  {MODOS_AUDIO.map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => onModoAudioChange(m.id)}
+                      className={cn(
+                        pastilha,
+                        'flex flex-col gap-1',
+                        modoAudio === m.id
+                          ? 'border-[#37FF94]/50 bg-[#0D2B1F] text-[#37FF94]'
+                          : 'border-[#1E293B] bg-[#0F1520] text-[#94A3B8] hover:text-[#F4FFF8]'
+                      )}
+                    >
+                      <span className="flex items-center justify-between gap-2 w-full">
+                        <span className="text-sm font-semibold">{m.label}</span>
+                        <span
+                          className={cn(
+                            'px-2 py-0.5 rounded-md font-mono text-[10px] font-bold shrink-0',
+                            modoAudio === m.id
+                              ? 'bg-[#37FF94]/20 text-[#37FF94]'
+                              : 'bg-[#161F2E] text-[#64748B]'
+                          )}
+                        >
+                          {m.badge}
+                        </span>
+                      </span>
+                      <span className="text-[11px] font-normal text-[#94A3B8] leading-relaxed">
+                        {m.resumo}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </section>
+            </div>
+
+            <div className="px-5 pb-5">
+              <button
+                type="button"
+                onClick={() => {
+                  setCompartilharAberto(false);
+                  onCompartilharTela(qualidade, modoAudio);
+                }}
+                className="w-full py-3.5 rounded-xl bg-[#37FF94] text-[#05070A] font-display font-bold text-sm uppercase tracking-wider flex items-center justify-center gap-2 transition-colors hover:bg-[#5BFFAA]"
+              >
+                <MonitorUp size={16} aria-hidden="true" />
+                Escolher tela e transmitir
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Studio Audio Mixer Modal / Bottom Sheet */}
+      {mixerAberto && (
+        <div
+          className="fixed inset-0 z-50 flex items-end md:items-center justify-center bg-black/75 backdrop-blur-sm sm:p-4"
+          onClick={() => setMixerAberto(false)}
+        >
+          <div
+            className="w-full max-w-lg max-h-[88dvh] overflow-y-auto rounded-t-3xl md:rounded-3xl border border-[#1E293B] bg-[#0B0F17] pb-[env(safe-area-inset-bottom)]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="sticky top-0 z-10 flex items-center justify-between gap-3 px-5 py-4 border-b border-[#1E293B] bg-[#0B0F17]/95 backdrop-blur-md">
+              <div className="flex items-center gap-3">
+                <span className="grid place-items-center w-9 h-9 rounded-xl bg-[#0E223B] border border-[#53A8FF]/35 text-[#53A8FF] shrink-0">
+                  <SlidersHorizontal size={18} aria-hidden="true" />
+                </span>
+                <div>
+                  <h2 className="font-display font-bold text-[#F4FFF8] leading-tight">
+                    Mixer de Áudio
+                  </h2>
+                  <p className="text-xs text-[#64748B]">
+                    Canais independentes, nível ao vivo e dispositivo de saída.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMixerAberto(false)}
+                className="grid place-items-center w-9 h-9 rounded-xl text-[#94A3B8] hover:text-[#F4FFF8] hover:bg-[#161F2E] transition-colors shrink-0"
+                aria-label="Fechar mixer"
+              >
+                <X size={17} />
+              </button>
+            </div>
+
+            <div className="p-5 flex flex-col gap-6">
+              {/* Master Output & Mute All */}
+              <section className="rounded-2xl border border-[#1E293B] bg-[#0F1520] p-4">
+                <div className="flex items-center justify-between gap-3 mb-3">
+                  <div className="flex items-center gap-2">
+                    <Headphones size={15} className="text-[#37FF94]" aria-hidden="true" />
+                    <h3 className="font-mono text-[10px] font-semibold uppercase tracking-[0.2em] text-[#94A3B8]">
+                      Saída geral (Master)
+                    </h3>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setMasterMuted((m) => !m)}
+                    className={cn(
+                      'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-semibold transition-colors',
+                      masterMuted
+                        ? 'border-[#FF4D5A]/45 bg-[#2D1218] text-[#FF4D5A]'
+                        : 'border-[#1E293B] bg-[#161F2E] text-[#F4FFF8] hover:border-[#334155]'
+                    )}
+                  >
+                    {masterMuted ? (
+                      <>
+                        <VolumeX size={13} aria-hidden="true" />
+                        Tudo silenciado
+                      </>
+                    ) : (
+                      <>
+                        <Volume2 size={13} aria-hidden="true" />
+                        Silenciar tudo
+                      </>
+                    )}
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-3">
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    value={masterMuted ? 0 : masterVolume}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      setMasterVolume(v);
+                      setMasterMuted(v === 0);
+                    }}
+                    aria-label="Volume geral da chamada"
+                    className="flex-1 accent-[#37FF94] cursor-pointer h-2"
+                  />
+                  <span className="w-10 text-right font-mono text-xs font-bold text-[#F4FFF8] tabular-nums">
+                    {masterMuted ? '0%' : `${Math.round(masterVolume * 100)}%`}
+                  </span>
+                </div>
+
+                {/* Audio Output Device Selector (setSinkId) */}
+                <div className="mt-4 pt-3.5 border-t border-[#1E293B]">
+                  <label
+                    htmlFor="gl-sink-select"
+                    className="block font-mono text-[10px] font-semibold uppercase tracking-[0.2em] text-[#94A3B8] mb-2"
+                  >
+                    Dispositivo de saída (Fone / Caixa)
+                  </label>
+                  {podeEscolherSaida ? (
+                    <select
+                      id="gl-sink-select"
+                      value={sinkId}
+                      onChange={(e) => setSinkId(e.target.value)}
+                      className="w-full px-3 py-2.5 rounded-xl bg-[#0B0F17] border border-[#1E293B] text-xs font-medium text-[#F4FFF8] outline-none focus:border-[#37FF94]/60"
+                    >
+                      <option value="">Padrão do sistema</option>
+                      {saidasAudio.map((dev, idx) => (
+                        <option key={dev.deviceId || idx} value={dev.deviceId}>
+                          {dev.label || `Saída de áudio ${idx + 1}`}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <p className="text-xs text-[#64748B] leading-relaxed">
+                      Seu navegador não suporta trocar a saída de áudio pela página (use Chrome ou
+                      Edge para rotear o GreenLabs para um fone separado).
+                    </p>
+                  )}
+                </div>
+              </section>
+
+              {/* Local Outgoing Channels: Mic vs Screen/Tab Audio */}
+              {!soAssiste && (
+                <section>
+                  <h3 className="font-mono text-[10px] font-semibold uppercase tracking-[0.2em] text-[#94A3B8] mb-3">
+                    Seus canais de saída (independentes)
+                  </h3>
+                  <div className="flex flex-col gap-2.5">
+                    {/* Local Microphone Channel */}
+                    <div className="rounded-2xl border border-[#1E293B] bg-[#0F1520] p-3.5">
+                      <div className="flex items-center justify-between gap-2 mb-2.5">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span
+                            className={cn(
+                              'grid place-items-center w-8 h-8 rounded-xl shrink-0',
+                              micAtivo && !micMudo
+                                ? 'bg-[#0D2B1F] text-[#37FF94]'
+                                : micAtivo && micMudo
+                                  ? 'bg-[#2D1218] text-[#FF4D5A]'
+                                  : 'bg-[#161F2E] text-[#64748B]'
+                            )}
+                          >
+                            {micAtivo && micMudo ? <MicOff size={15} /> : <Mic size={15} />}
+                          </span>
+                          <div className="min-w-0">
+                            <p className="text-xs font-bold text-[#F4FFF8] truncate">
+                              Microfone local
+                            </p>
+                            <p className="text-[11px] text-[#64748B]">
+                              {!micAtivo
+                                ? 'Desligado'
+                                : micMudo
+                                  ? 'Mutado'
+                                  : `Ganho ${Math.round(micGain * 100)}%`}
+                            </p>
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={onAlternarMicrofone}
+                          className={cn(
+                            'px-3 py-1.5 rounded-xl border text-xs font-semibold transition-colors shrink-0',
+                            !micAtivo
+                              ? 'border-[#37FF94]/40 bg-[#0D2B1F] text-[#37FF94]'
+                              : micMudo
+                                ? 'border-[#FF4D5A]/45 bg-[#2D1218] text-[#FF4D5A]'
+                                : 'border-[#1E293B] bg-[#161F2E] text-[#F4FFF8]'
+                          )}
+                        >
+                          {!micAtivo ? 'Ligar' : micMudo ? 'Desmutar' : 'Mutar'}
+                        </button>
+                      </div>
+
+                      {micAtivo && (
+                        <>
+                          <div className="flex items-center gap-3 mb-2">
+                            <input
+                              type="range"
+                              min={0}
+                              max={1}
+                              step={0.05}
+                              value={micMudo ? 0 : micGain}
+                              onChange={(e) => onMicGainChange(Number(e.target.value))}
+                              aria-label="Ganho do microfone local"
+                              className="flex-1 accent-[#37FF94] cursor-pointer h-1.5"
+                            />
+                            <span className="w-9 text-right font-mono text-[11px] text-[#94A3B8] tabular-nums">
+                              {micMudo ? '0%' : `${Math.round(micGain * 100)}%`}
+                            </span>
+                          </div>
+                          <AudioLevelBar
+                            stream={micStream}
+                            ativo={mixerAberto && micAtivo && !micMudo}
+                            cor="emerald"
+                          />
+                        </>
+                      )}
+                    </div>
+
+                    {/* Local Screen / Tab Audio Channel */}
+                    {temTela && (
+                      <div className="rounded-2xl border border-[#1E293B] bg-[#0F1520] p-3.5">
+                        <div className="flex items-center justify-between gap-2 mb-2.5">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span
+                              className={cn(
+                                'grid place-items-center w-8 h-8 rounded-xl shrink-0',
+                                telaComAudioAtiva && !telaAudioMudo
+                                  ? 'bg-[#0E223B] text-[#53A8FF]'
+                                  : telaComAudioAtiva && telaAudioMudo
+                                    ? 'bg-[#2D1218] text-[#FF4D5A]'
+                                    : 'bg-[#161F2E] text-[#64748B]'
+                              )}
+                            >
+                              {telaComAudioAtiva && telaAudioMudo ? (
+                                <VolumeX size={15} />
+                              ) : (
+                                <MonitorSpeaker size={15} />
+                              )}
+                            </span>
+                            <div className="min-w-0">
+                              <p className="text-xs font-bold text-[#F4FFF8] truncate">
+                                Áudio da tela / aba
+                              </p>
+                              <p className="text-[11px] text-[#64748B] truncate">
+                                {telaComAudioAtiva
+                                  ? telaAudioMudo
+                                    ? 'Mutado (imagem continua)'
+                                    : `Ganho ${Math.round(telaAudioGain * 100)}% · ${modoAudioAtual.badge}`
+                                  : `Modo atual: ${modoAudioAtual.badge}`}
+                              </p>
+                            </div>
+                          </div>
+
+                          {telaComAudioAtiva ? (
+                            <button
+                              type="button"
+                              onClick={onAlternarAudioTela}
+                              className={cn(
+                                'px-3 py-1.5 rounded-xl border text-xs font-semibold transition-colors shrink-0',
+                                telaAudioMudo
+                                  ? 'border-[#FF4D5A]/45 bg-[#2D1218] text-[#FF4D5A]'
+                                  : 'border-[#1E293B] bg-[#161F2E] text-[#F4FFF8]'
+                              )}
+                            >
+                              {telaAudioMudo ? 'Ativar' : 'Mutar'}
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setMixerAberto(false);
+                                setConfigAberta(true);
+                              }}
+                              className="px-3 py-1.5 rounded-xl border border-[#1E293B] bg-[#161F2E] text-xs font-semibold text-[#94A3B8] hover:text-[#F4FFF8] shrink-0"
+                            >
+                              Modo
+                            </button>
+                          )}
+                        </div>
+
+                        {telaComAudioAtiva && (
+                          <>
+                            <div className="flex items-center gap-3 mb-2">
+                              <input
+                                type="range"
+                                min={0}
+                                max={1}
+                                step={0.05}
+                                value={telaAudioMudo ? 0 : telaAudioGain}
+                                onChange={(e) => onTelaAudioGainChange(Number(e.target.value))}
+                                aria-label="Ganho do áudio da tela"
+                                className="flex-1 accent-[#53A8FF] cursor-pointer h-1.5"
+                              />
+                              <span className="w-9 text-right font-mono text-[11px] text-[#94A3B8] tabular-nums">
+                                {telaAudioMudo ? '0%' : `${Math.round(telaAudioGain * 100)}%`}
+                              </span>
+                            </div>
+                            <AudioLevelBar
+                              stream={telaAudioStream}
+                              ativo={mixerAberto && telaComAudioAtiva && !telaAudioMudo}
+                              cor="blue"
+                            />
+                          </>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </section>
+              )}
+
+              {/* Remote Streams Mixer */}
+              <section>
+                <div className="flex items-center justify-between mb-3">
+                  <h3 className="font-mono text-[10px] font-semibold uppercase tracking-[0.2em] text-[#94A3B8]">
+                    Transmissões remotas ({remotosComAudio.length})
+                  </h3>
+                </div>
+
+                {remotosComAudio.length === 0 ? (
+                  <p className="rounded-2xl border border-dashed border-[#1E293B] bg-[#0F1520]/50 px-4 py-6 text-center text-xs text-[#64748B]">
+                    Nenhuma transmissão remota com áudio no momento.
+                  </p>
+                ) : (
+                  <div className="flex flex-col gap-2.5">
+                    {remotosComAudio.map((s) => {
+                      const ctrl = pegarAudio(s.id);
+                      const silenciado = masterMuted || ctrl.muted || ctrl.volume === 0;
+                      return (
+                        <div
+                          key={s.id}
+                          className="rounded-2xl border border-[#1E293B] bg-[#0F1520] p-3.5"
+                        >
+                          <div className="flex items-center justify-between gap-2 mb-2.5">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span className="grid place-items-center w-7 h-7 rounded-lg bg-[#161F2E] text-[#37FF94] shrink-0">
+                                {s.kind === 'camera' ? (
+                                  <Camera size={14} />
+                                ) : s.temVideo ? (
+                                  <MonitorPlay size={14} />
+                                ) : (
+                                  <Mic size={14} />
+                                )}
+                              </span>
+                              <span className="text-xs font-bold text-[#F4FFF8] truncate">
+                                {s.nome}
+                              </span>
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={() => alternarMuteStream(s.id)}
+                              aria-label={silenciado ? `Ativar som de ${s.nome}` : `Silenciar ${s.nome}`}
+                              className={cn(
+                                'grid place-items-center w-8 h-8 rounded-lg border transition-colors shrink-0',
+                                silenciado
+                                  ? 'border-[#FF4D5A]/45 bg-[#2D1218] text-[#FF4D5A]'
+                                  : 'border-[#1E293B] bg-[#161F2E] text-[#94A3B8] hover:text-[#F4FFF8]'
+                              )}
+                            >
+                              {silenciado ? <VolumeX size={14} /> : <Volume2 size={14} />}
+                            </button>
+                          </div>
+
+                          <div className="flex items-center gap-3 mb-2">
+                            <input
+                              type="range"
+                              min={0}
+                              max={1}
+                              step={0.05}
+                              value={silenciado ? 0 : ctrl.volume}
+                              onChange={(e) => alterarVolume(s.id, Number(e.target.value))}
+                              aria-label={`Volume de ${s.nome}`}
+                              className="flex-1 accent-[#37FF94] cursor-pointer h-1.5"
+                            />
+                            <span className="w-9 text-right font-mono text-[11px] text-[#94A3B8] tabular-nums">
+                              {silenciado ? '0%' : `${Math.round(ctrl.volume * 100)}%`}
+                            </span>
+                          </div>
+
+                          <AudioLevelBar
+                            stream={s.stream}
+                            ativo={mixerAberto && !silenciado}
+                            cor={s.temVideo ? 'blue' : 'emerald'}
+                          />
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Settings Modal */}
+      {configAberta && (
+        <div
+          className="fixed inset-0 z-50 flex items-end md:items-center justify-center bg-black/75 backdrop-blur-sm sm:p-4"
+          onClick={() => setConfigAberta(false)}
+        >
+          <div
+            className="w-full max-w-lg max-h-[88dvh] overflow-y-auto rounded-t-3xl md:rounded-3xl border border-[#1E293B] bg-[#0B0F17] pb-[env(safe-area-inset-bottom)]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="sticky top-0 z-10 flex items-center justify-between gap-3 px-5 py-4 border-b border-[#1E293B] bg-[#0B0F17]/95 backdrop-blur-md">
+              <div className="flex items-center gap-3">
+                <span className="grid place-items-center w-9 h-9 rounded-xl bg-[#0D2B1F] border border-[#37FF94]/35 text-[#37FF94] shrink-0">
+                  <Settings size={18} aria-hidden="true" />
+                </span>
+                <div>
+                  <h2 className="font-display font-bold text-[#F4FFF8] leading-tight">
+                    Configurações
+                  </h2>
+                  <p className="text-xs text-[#64748B]">
+                    Aplicadas na próxima transmissão iniciada.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
                 onClick={() => setConfigAberta(false)}
-                className="grid place-items-center w-9 h-9 rounded-xl text-zinc-500 hover:text-white hover:bg-white/5 transition-colors shrink-0"
+                className="grid place-items-center w-9 h-9 rounded-xl text-[#94A3B8] hover:text-[#F4FFF8] hover:bg-[#161F2E] transition-colors shrink-0"
                 aria-label="Fechar"
               >
                 <X size={17} />
@@ -573,20 +1659,22 @@ export default function SalaAoVivo({
             </div>
 
             <div className="p-5 flex flex-col gap-6">
+              {/* Quality */}
               <section>
-                <h3 className="text-[10px] font-black uppercase tracking-[0.2em] text-zinc-500 mb-3">
-                  Qualidade
+                <h3 className="font-mono text-[10px] font-semibold uppercase tracking-[0.2em] text-[#94A3B8] mb-3">
+                  Qualidade de transmissão
                 </h3>
                 <div className="flex flex-col gap-2">
                   {QUALIDADES.map((q) => (
                     <button
                       key={q.id}
+                      type="button"
                       onClick={() => onQualidadeChange(q.id)}
                       className={cn(
                         pastilha,
                         qualidade === q.id
-                          ? 'border-green-500/40 bg-green-500/10 text-green-400'
-                          : 'border-white/10 bg-white/[0.03] text-zinc-400 hover:text-zinc-100'
+                          ? 'border-[#37FF94]/50 bg-[#0D2B1F] text-[#37FF94]'
+                          : 'border-[#1E293B] bg-[#0F1520] text-[#94A3B8] hover:text-[#F4FFF8]'
                       )}
                     >
                       {q.label}
@@ -595,38 +1683,103 @@ export default function SalaAoVivo({
                 </div>
               </section>
 
+              {/* Screen Audio Mode */}
               {temTela && (
                 <section>
-                  <h3 className="text-[10px] font-black uppercase tracking-[0.2em] text-zinc-500 mb-3">
-                    Áudio ao transmitir
+                  <h3 className="font-mono text-[10px] font-semibold uppercase tracking-[0.2em] text-[#94A3B8] mb-3">
+                    Áudio ao transmitir tela
                   </h3>
                   <div className="flex flex-col gap-2">
                     {MODOS_AUDIO.map((m) => (
                       <button
                         key={m.id}
+                        type="button"
                         onClick={() => onModoAudioChange(m.id)}
                         className={cn(
                           pastilha,
+                          'flex flex-col gap-1',
                           modoAudio === m.id
-                            ? 'border-green-500/40 bg-green-500/10 text-green-400'
-                            : 'border-white/10 bg-white/[0.03] text-zinc-400 hover:text-zinc-100'
+                            ? 'border-[#37FF94]/50 bg-[#0D2B1F] text-[#37FF94]'
+                            : 'border-[#1E293B] bg-[#0F1520] text-[#94A3B8] hover:text-[#F4FFF8]'
                         )}
                       >
-                        {m.label}
+                        <span className="flex items-center justify-between gap-2 w-full">
+                          <span>{m.label}</span>
+                          <span
+                            className={cn(
+                              'px-2 py-0.5 rounded-md font-mono text-[10px] font-bold shrink-0',
+                              modoAudio === m.id
+                                ? 'bg-[#37FF94]/20 text-[#37FF94]'
+                                : 'bg-[#161F2E] text-[#64748B]'
+                            )}
+                          >
+                            {m.badge}
+                          </span>
+                        </span>
+                        <span className="text-[11px] font-normal text-[#94A3B8] leading-relaxed">
+                          {m.resumo}
+                        </span>
                       </button>
                     ))}
                   </div>
-                  <p className="mt-3 text-xs text-zinc-600 leading-relaxed font-medium">
-                    {pegarModoAudio(modoAudio).resumo}
-                  </p>
+                </section>
+              )}
+
+              {/* Camera & Microphone device selectors */}
+              {!soAssiste && (
+                <section className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label
+                      htmlFor="gl-camera-select"
+                      className="block font-mono text-[10px] font-semibold uppercase tracking-[0.2em] text-[#94A3B8] mb-2"
+                    >
+                      Câmera
+                    </label>
+                    <select
+                      id="gl-camera-select"
+                      value={cameraId}
+                      onChange={(e) => onCameraIdChange(e.target.value)}
+                      className="w-full px-3 py-2.5 rounded-xl bg-[#0F1520] border border-[#1E293B] text-xs font-medium text-[#F4FFF8] outline-none focus:border-[#37FF94]/60"
+                    >
+                      <option value="">Padrão do sistema</option>
+                      {cameras.map((cam, idx) => (
+                        <option key={cam.deviceId || idx} value={cam.deviceId}>
+                          {cam.label || `Câmera ${idx + 1}`}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="gl-mic-select"
+                      className="block font-mono text-[10px] font-semibold uppercase tracking-[0.2em] text-[#94A3B8] mb-2"
+                    >
+                      Microfone
+                    </label>
+                    <select
+                      id="gl-mic-select"
+                      value={micId}
+                      onChange={(e) => onMicIdChange(e.target.value)}
+                      className="w-full px-3 py-2.5 rounded-xl bg-[#0F1520] border border-[#1E293B] text-xs font-medium text-[#F4FFF8] outline-none focus:border-[#37FF94]/60"
+                    >
+                      <option value="">Padrão do sistema</option>
+                      {mics.map((m, idx) => (
+                        <option key={m.deviceId || idx} value={m.deviceId}>
+                          {m.label || `Microfone ${idx + 1}`}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 </section>
               )}
             </div>
 
             <div className="px-5 pb-5">
               <button
+                type="button"
                 onClick={() => setConfigAberta(false)}
-                className="w-full py-3 rounded-xl bg-green-500 text-black font-black text-sm transition-colors hover:bg-green-400"
+                className="w-full py-3 rounded-xl bg-[#37FF94] text-[#05070A] font-display font-bold text-sm uppercase tracking-wider transition-colors hover:bg-[#5BFFAA]"
               >
                 Concluir
               </button>
@@ -635,20 +1788,34 @@ export default function SalaAoVivo({
         </div>
       )}
 
+      {/* Participants Modal */}
       {painelAberto && (
         <div
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/70 backdrop-blur-sm p-4"
+          className="fixed inset-0 z-50 flex items-end md:items-center justify-center bg-black/75 backdrop-blur-sm sm:p-4"
           onClick={() => setPainelAberto(false)}
         >
           <div
-            className="w-full max-w-md max-h-[74dvh] overflow-y-auto rounded-[1.75rem] border border-white/10 bg-zinc-950 p-5"
+            className="w-full max-w-md max-h-[82dvh] overflow-y-auto rounded-t-3xl md:rounded-3xl border border-[#1E293B] bg-[#0B0F17] p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))]"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between mb-4">
-              <h2 className="font-black text-white">Na sala ({total})</h2>
+              <div className="flex items-center gap-2.5">
+                <h2 className="font-display font-bold text-[#F4FFF8]">Na sala ({total})</h2>
+                <span
+                  className={cn(
+                    'px-2 py-0.5 rounded-md font-mono text-[10px] font-bold',
+                    modoSfu
+                      ? 'bg-[#0E223B] text-[#53A8FF] border border-[#53A8FF]/35'
+                      : 'bg-[#0D2B1F] text-[#37FF94] border border-[#37FF94]/35'
+                  )}
+                >
+                  {modoSfu ? 'Servidor' : 'Direto'}
+                </span>
+              </div>
               <button
+                type="button"
                 onClick={() => setPainelAberto(false)}
-                className="grid place-items-center w-9 h-9 rounded-xl text-zinc-500 hover:text-white hover:bg-white/5 transition-colors"
+                className="grid place-items-center w-9 h-9 rounded-xl text-[#94A3B8] hover:text-[#F4FFF8] hover:bg-[#161F2E] transition-colors"
                 aria-label="Fechar"
               >
                 <X size={17} />
@@ -656,30 +1823,71 @@ export default function SalaAoVivo({
             </div>
 
             <div className="flex flex-col gap-2">
-              <div className="flex items-center gap-3 px-3.5 py-3 rounded-xl border border-green-500/20 bg-green-500/[0.06]">
-                <span className="grid place-items-center w-9 h-9 rounded-xl bg-green-500/15 text-green-400 text-xs font-black shrink-0">
+              {/* Local user */}
+              <div className="flex items-center gap-3 px-3.5 py-3 rounded-xl border border-[#37FF94]/30 bg-[#0D2B1F]/50">
+                <span className="grid place-items-center w-9 h-9 rounded-xl bg-[#37FF94]/20 text-[#37FF94] font-mono text-xs font-bold shrink-0">
                   {(nome || 'VC').slice(0, 2).toUpperCase()}
                 </span>
-                <span className="flex-1 min-w-0 truncate text-sm font-bold text-white">
-                  {nome || 'Você'} <span className="text-zinc-500 font-medium">(você)</span>
-                </span>
-                {pingMs > 0 && <span className="text-green-400 text-xs font-bold">{pingMs}ms</span>}
+                <div className="flex-1 min-w-0">
+                  <p className="truncate text-sm font-bold text-[#F4FFF8]">
+                    {nome || 'Você'} <span className="text-[#94A3B8] font-normal">(você)</span>
+                  </p>
+                  {(streamsPorPeer.get('__local__')?.length ?? 0) > 0 && (
+                    <div className="mt-1 flex flex-wrap gap-1">
+                      {streamsPorPeer.get('__local__')!.map((tipo) => (
+                        <span
+                          key={tipo}
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#05070A]/70 border border-[#37FF94]/35 font-mono text-[10px] font-semibold text-[#37FF94]"
+                        >
+                          <span className="w-1.5 h-1.5 rounded-full bg-[#FF4D5A]" />
+                          {rotuloTipoStream(tipo)}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+                {pingMs > 0 && (
+                  <span className="font-mono text-[#37FF94] text-xs font-bold tabular-nums">
+                    {pingMs}ms
+                  </span>
+                )}
               </div>
 
-              {participantes.map((p) => (
-                <div
-                  key={p.id}
-                  className="flex items-center gap-3 px-3.5 py-3 rounded-xl border border-white/5 bg-white/[0.03]"
-                >
-                  <span className="grid place-items-center w-9 h-9 rounded-xl bg-white/5 text-zinc-400 text-xs font-black shrink-0">
-                    {p.nomeExibido.slice(0, 2).toUpperCase()}
-                  </span>
-                  <span className="flex-1 min-w-0 truncate text-sm font-bold text-white">
-                    {p.nomeExibido}
-                  </span>
-                  {p.pingMs > 0 && <span className="text-green-400 text-xs font-bold">{p.pingMs}ms</span>}
-                </div>
-              ))}
+              {/* Remote participants */}
+              {participantes.map((p) => {
+                const tipos = streamsPorPeer.get(p.id) ?? [];
+                return (
+                  <div
+                    key={p.id}
+                    className="flex items-center gap-3 px-3.5 py-3 rounded-xl border border-[#1E293B] bg-[#0F1520]"
+                  >
+                    <span className="grid place-items-center w-9 h-9 rounded-xl bg-[#161F2E] text-[#94A3B8] font-mono text-xs font-bold shrink-0">
+                      {p.nomeExibido.slice(0, 2).toUpperCase()}
+                    </span>
+                    <div className="flex-1 min-w-0">
+                      <p className="truncate text-sm font-bold text-[#F4FFF8]">{p.nomeExibido}</p>
+                      {tipos.length > 0 && (
+                        <div className="mt-1 flex flex-wrap gap-1">
+                          {tipos.map((tipo) => (
+                            <span
+                              key={tipo}
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#0E223B] border border-[#53A8FF]/35 font-mono text-[10px] font-semibold text-[#53A8FF]"
+                            >
+                              <span className="w-1.5 h-1.5 rounded-full bg-[#FF4D5A]" />
+                              {rotuloTipoStream(tipo)}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                    {p.pingMs > 0 && (
+                      <span className="font-mono text-[#37FF94] text-xs font-bold tabular-nums">
+                        {p.pingMs}ms
+                      </span>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           </div>
         </div>

@@ -12,6 +12,8 @@ import {
   type Qualidade,
 } from './webrtc';
 
+export type StreamKind = 'screen' | 'camera' | 'mic';
+
 export type StreamNaTela = {
   id: string;
   streamId: string;
@@ -20,18 +22,28 @@ export type StreamNaTela = {
   local: boolean;
   peerId?: string;
   quality?: Qualidade;
-  kind?: 'screen' | 'camera';
-  /**
-   * Se tem imagem para mostrar.
-   *
-   * Com o servidor retransmitindo, chega uma faixa de áudio mesmo quando
-   * ninguém está com microfone aberto - o m-line de áudio existe desde a
-   * primeira oferta. Sem esta marca isso virava um quadro "Participante -
-   * áudio" ocupando uma vaga do palco, e quem parava de transmitir a tela via
-   * o quadro fantasma continuar ali e concluía que não tinha parado.
-   */
+  kind?: StreamKind;
   temVideo: boolean;
 };
+
+export type DadosConexao = {
+  servidor: string;
+  nome: string;
+  sala: string;
+  senha?: string;
+};
+
+export type PedidoDeSenha = {
+  mensagem: string;
+  incorreta: boolean;
+};
+
+export class ErroSenhaNecessaria extends Error {
+  constructor(mensagem: string) {
+    super(mensagem);
+    this.name = 'ErroSenhaNecessaria';
+  }
+}
 
 type MensagemSinalizacao = {
   type: string;
@@ -40,51 +52,97 @@ type MensagemSinalizacao = {
   peerId?: string;
   peers?: Array<{ peerId: string; name: string; pingMs?: number }>;
   name?: string;
-  kind?: 'screen' | 'camera';
+  kind?: StreamKind;
   pings?: Record<string, number>;
   sdp?: RTCSessionDescriptionInit;
+  description?: RTCSessionDescriptionInit;
   candidate?: RTCIceCandidateInit;
   streamId?: string;
   id?: string;
-
-  // O servidor avisa na entrada que está retransmitindo o vídeo. Nesse modo
-  // quem negocia mídia é ele, e abrir conexão com cada pessoa cria uma malha
-  // inútil em paralelo - com as duas negociações se atropelando.
   sfu?: boolean;
+  message?: string;
+  error?: string;
 };
+
+function ehRejeicaoDeSenha(code: number, reason: string): boolean {
+  const lower = (reason || '').trim().toLowerCase();
+  return (
+    code === 4001 ||
+    code === 1008 ||
+    lower.includes('password') ||
+    lower.includes('senha') ||
+    lower.includes('unauthorized')
+  );
+}
+
+function mensagemDeSenha(reason: string): string {
+  const lower = (reason || '').trim().toLowerCase();
+  if (lower.includes('server') || lower.includes('servidor')) {
+    return 'Este servidor pede senha';
+  }
+  return 'Esta sala pede senha';
+}
+
+/**
+ * Traduz códigos permanentes de fechamento do WebSocket em mensagens claras
+ * para o usuário. Quando retorna uma string, NÃO devemos entrar em loop de
+ * reconexão automática.
+ */
+function mensagemRejeicaoPermanente(code: number, reason: string): string | null {
+  const motivoLimpo = (reason || '').trim();
+  const lower = motivoLimpo.toLowerCase();
+
+  if (code === 1013 || lower.includes('full') || lower.includes('cheia')) {
+    return 'Sala cheia. Escolha outra sala ou aguarde alguém sair.';
+  }
+  if (ehRejeicaoDeSenha(code, reason)) {
+    return 'Senha incorreta ou acesso negado pela sala.';
+  }
+  if (code === 4003 || lower.includes('forbidden')) {
+    return 'Acesso negado pela sala.';
+  }
+  if (code === 4004) {
+    return 'Sala não encontrada neste servidor.';
+  }
+  if (code >= 4000 && code < 5000) {
+    return motivoLimpo || 'Conexão recusada pelo servidor.';
+  }
+  return null;
+}
 
 /**
  * Cliente da chamada: um WebSocket para sinalização e uma RTCPeerConnection por
- * participante (topologia em malha).
+ * participante (P2P) ou uma única conexão com o servidor retransmissor (SFU).
  */
 export function useCall() {
   const [conectado, setConectado] = useState(false);
   const [conectando, setConectando] = useState(false);
   const [erro, setErro] = useState('');
+  const [precisaDeSenha, setPrecisaDeSenha] = useState<PedidoDeSenha | null>(null);
   const [streams, setStreams] = useState<StreamNaTela[]>([]);
   const [participantes, setParticipantes] = useState<ParticipanteFormatado[]>([]);
   const [pingMs, setPingMs] = useState(0);
   const [reconectando, setReconectando] = useState(false);
+  const [modoSfu, setModoSfu] = useState(false);
 
   const wsRef = useRef<WebSocket | null>(null);
   const peersRef = useRef(new Map<string, RTCPeerConnection>());
   const meuIdRef = useRef<string | null>(null);
   const candidatosPendentesRef = useRef(new Map<string, RTCIceCandidateInit[]>());
 
-  // O servidor esta retransmitindo? Nesse modo quem negocia e ele.
   const modoSfuRef = useRef(false);
   const streamsLocaisRef = useRef<StreamNaTela[]>([]);
   const nomesRef = useRef(new Map<string, { nome: string; ping: number }>());
-  const metaRef = useRef(new Map<string, { name: string; kind?: string }>());
+  const metaRef = useRef(new Map<string, { name: string; kind?: StreamKind }>());
   const pingTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const enviadoEmRef = useRef(0);
   const desligandoRef = useRef(false);
   const pingMsRef = useRef(0);
-  const dadosRef = useRef<{ servidor: string; nome: string; sala: string } | null>(null);
+  const dadosRef = useRef<DadosConexao | null>(null);
   const tentativasRef = useRef(0);
   const reconexaoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const conectarRef = useRef<
-    (dados: { servidor: string; nome: string; sala: string }, ehReconexao?: boolean) => Promise<void>
+    (dados: DadosConexao, ehReconexao?: boolean) => Promise<void>
   >(async () => {});
 
   useEffect(() => {
@@ -96,20 +154,6 @@ export function useCall() {
     if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(payload));
   }, []);
 
-  /**
-   * Avisa todo mundo na sala, sem depender das conexões ponto a ponto.
-   *
-   * `stream-meta` e `stream-ended` são recado entre pessoas, não negociação de
-   * mídia. Eram mandados percorrendo as conexões abertas, o que funciona na
-   * malha - lá existe uma conexão por participante. Com o servidor
-   * retransmitindo existe UMA conexão, a do próprio servidor, e mensagem
-   * endereçada a ele é tratada como negociação e não chega a ninguém: o nome de
-   * quem transmite aparecia como "Participante" para todos, e o aviso de fim
-   * nunca saía.
-   *
-   * A lista de quem está na sala já está aqui, então o recado vai para cada um
-   * pelo id.
-   */
   const avisarTodos = useCallback(
     (base: Record<string, unknown>) => {
       for (const peerId of nomesRef.current.keys()) {
@@ -128,8 +172,6 @@ export function useCall() {
     setParticipantes(formatarParticipantes(lista));
   }, []);
 
-  // Declarado como ref para quebrar o ciclo criarPeer <-> fazerOferta, que
-  // se referenciam mutuamente.
   const fazerOfertaRef = useRef<(peerId: string, iceRestart?: boolean) => Promise<void>>(
     async () => {}
   );
@@ -150,7 +192,9 @@ export function useCall() {
     if (!fila?.length) return;
     candidatosPendentesRef.current.delete(peerId);
     for (const candidato of fila) {
-      try { await pc.addIceCandidate(candidato); } catch {}
+      try {
+        await pc.addIceCandidate(candidato);
+      } catch {}
     }
   }, []);
 
@@ -177,8 +221,6 @@ export function useCall() {
           }
         }
 
-        // Sem mídia local, a oferta sairia sem nenhuma m-line - e uma resposta
-        // não pode criar m-line. Em SFU as m-lines sao abertas pelo servidor.
         if (!temVideoLocal) pc.addTransceiver('video', { direction: 'recvonly' });
         if (!temAudioLocal) pc.addTransceiver('audio', { direction: 'recvonly' });
       }
@@ -188,10 +230,6 @@ export function useCall() {
       };
 
       pc.ontrack = (ev) => {
-        // Nem toda faixa vem com uma stream associada - depende de como o outro
-        // lado chamou addTrack. Antes isso era descartado em silêncio: o vídeo
-        // chegava e nenhum card aparecia, dando a impressão de que ninguém
-        // estava transmitindo. Sem stream, monta-se uma a partir da faixa.
         const stream = ev.streams[0] ?? new MediaStream([ev.track]);
         const streamId = ev.streams[0]?.id ?? ev.track.id;
         const id = `${peerId}:${streamId}`;
@@ -204,20 +242,23 @@ export function useCall() {
               metaRef.current.get(id) ??
               [...metaRef.current.entries()].find(([chave]) => chave.endsWith(`:${streamId}`))?.[1];
             const nome = meta?.name ?? `${dono} - ${temVideo ? 'tela' : 'áudio'}`;
+            const kind = meta?.kind;
             const existente = atual.find((s) => s.id === id);
             if (existente) {
-              // O card já existe: o rótulo e a presença de vídeo podem mudar,
-              // porque o vídeo costuma chegar depois do áudio.
-              if (existente.nome === nome && existente.temVideo === temVideo) return atual;
-              return atual.map((s) => (s.id === id ? { ...s, nome, temVideo } : s));
+              if (
+                existente.nome === nome &&
+                existente.temVideo === temVideo &&
+                existente.kind === kind
+              ) {
+                return atual;
+              }
+              return atual.map((s) => (s.id === id ? { ...s, nome, temVideo, kind } : s));
             }
-            return [...atual, { id, streamId, stream, local: false, peerId, nome, temVideo }];
+            return [...atual, { id, streamId, stream, local: false, peerId, nome, kind, temVideo }];
           });
         };
 
         atualizar();
-        // Faixas podem entrar depois na mesma stream (o áudio da tela chega
-        // após o vídeo, por exemplo).
         stream.addEventListener('addtrack', atualizar);
         stream.addEventListener('removetrack', () => {
           if (stream.getTracks().length === 0) {
@@ -252,7 +293,12 @@ export function useCall() {
       try {
         const offer = await pc.createOffer({ iceRestart });
         await pc.setLocalDescription(offer);
-        enviar({ type: 'offer', to: peerId, sdp: pc.localDescription });
+        enviar({
+          type: 'offer',
+          to: peerId,
+          sdp: pc.localDescription,
+          description: pc.localDescription,
+        });
       } catch {
         // Uma oferta que falha é retomada pelo onconnectionstatechange.
       }
@@ -284,7 +330,9 @@ export function useCall() {
       if (!item) return;
 
       for (const track of item.stream.getTracks()) {
-        try { track.stop(); } catch {}
+        try {
+          track.stop();
+        } catch {}
       }
 
       avisarTodos({ type: 'stream-ended', id: item.id, streamId: item.stream.id });
@@ -296,14 +344,18 @@ export function useCall() {
               transceptor.sender.track &&
               item.stream.getTracks().includes(transceptor.sender.track)
             ) {
-              try { await transceptor.sender.replaceTrack(null); } catch {}
+              try {
+                await transceptor.sender.replaceTrack(null);
+              } catch {}
             }
           }
           continue;
         }
         for (const sender of pc.getSenders()) {
           if (sender.track && item.stream.getTracks().includes(sender.track)) {
-            try { pc.removeTrack(sender); } catch {}
+            try {
+              pc.removeTrack(sender);
+            } catch {}
           }
         }
         await fazerOferta(peerId);
@@ -314,10 +366,10 @@ export function useCall() {
 
   const publicarStream = useCallback(
     async (
-      kind: 'screen' | 'camera',
+      kind: StreamKind,
       nome: string,
       stream: MediaStream,
-      quality: Qualidade
+      quality?: Qualidade
     ): Promise<StreamNaTela> => {
       const item: StreamNaTela = {
         id: gerarId(),
@@ -346,17 +398,33 @@ export function useCall() {
 
       for (const [peerId, pc] of peersRef.current.entries()) {
         if (modoSfuRef.current) {
+          let precisaRenegociar = false;
           for (const track of stream.getTracks()) {
             const vaga = vagaParaEnviar(pc, track.kind);
-            if (!vaga) continue;
-            await vaga.sender.replaceTrack(track);
-            if (track.kind === 'video') void ajustarSender(vaga.sender, quality);
+            if (vaga) {
+              await vaga.sender.replaceTrack(track);
+              if (track.kind === 'video' && quality) void ajustarSender(vaga.sender, quality);
+            } else {
+              // Sem slot livre (ex: tela + câmera simultâneas no SFU): abre novo
+              // transceiver sendonly e renegocia com o servidor SFU.
+              const transceptor = pc.addTransceiver(track, {
+                direction: 'sendonly',
+                streams: [stream],
+              });
+              if (track.kind === 'video' && quality) {
+                void ajustarSender(transceptor.sender, quality);
+              }
+              precisaRenegociar = true;
+            }
+          }
+          if (precisaRenegociar) {
+            await fazerOferta(peerId);
           }
           continue;
         }
         for (const track of stream.getTracks()) {
           const sender = pc.addTrack(track, stream);
-          if (track.kind === 'video') void ajustarSender(sender, quality);
+          if (track.kind === 'video' && quality) void ajustarSender(sender, quality);
         }
         await fazerOferta(peerId);
       }
@@ -371,16 +439,13 @@ export function useCall() {
         case 'joined': {
           tentativasRef.current = 0;
           meuIdRef.current = msg.peerId ?? null;
-          modoSfuRef.current = msg.sfu === true;
+          const isSfu = msg.sfu === true;
+          modoSfuRef.current = isSfu;
+          setModoSfu(isSfu);
 
           for (const peer of msg.peers ?? []) {
             nomesRef.current.set(peer.peerId, { nome: peer.name, ping: peer.pingMs || 0 });
-
-            // Com o servidor retransmitindo, a lista serve só para mostrar quem
-            // está na sala. Ele é que abre a conexão, e ofertar para cada
-            // pessoa aqui monta a malha que o retransmissor existe para evitar.
-            if (modoSfuRef.current) continue;
-
+            if (isSfu) continue;
             criarPeer(peer.peerId);
             await fazerOferta(peer.peerId);
           }
@@ -439,17 +504,32 @@ export function useCall() {
           );
           return;
         }
+        case 'error': {
+          const texto = msg.message || msg.error;
+          if (texto) setErro(texto);
+          return;
+        }
         case 'offer': {
-          if (!msg.from || !msg.sdp) return;
+          const desc = msg.sdp ?? msg.description;
+          if (!msg.from || !desc) return;
           const pc = peersRef.current.get(msg.from) ?? criarPeer(msg.from);
 
-          const educado = meuIdRef.current ? msg.from < meuIdRef.current : true;
+          const educado =
+            msg.from === 'sfu' || (meuIdRef.current ? msg.from < meuIdRef.current : true);
           if (pc.signalingState !== 'stable' && !educado) return;
           if (pc.signalingState !== 'stable') {
-            try { await pc.setLocalDescription({ type: 'rollback' }); } catch {}
+            try {
+              await pc.setLocalDescription({ type: 'rollback' });
+            } catch {}
           }
-          await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
+          await pc.setRemoteDescription(new RTCSessionDescription(desc));
           await aplicarCandidatosPendentes(msg.from, pc);
+
+          const extrasParaRenegociar: Array<{
+            track: MediaStreamTrack;
+            stream: MediaStream;
+            quality?: Qualidade;
+          }> = [];
 
           if (modoSfuRef.current) {
             const marcados = new Set<string>();
@@ -457,18 +537,25 @@ export function useCall() {
               const tipo = transceptor.receiver.track?.kind;
               if (!tipo || marcados.has(tipo)) continue;
               marcados.add(tipo);
-              try { transceptor.direction = 'sendrecv'; } catch {}
+              try {
+                transceptor.direction = 'sendrecv';
+              } catch {}
             }
 
-            // Se a captura ja estava ativa antes de conectar/reconectar, ela
-            // precisa ocupar as vagas abertas pelo servidor nesta nova sessao.
             for (const item of streamsLocaisRef.current) {
               for (const track of item.stream.getTracks()) {
                 const vaga = vagaParaEnviar(pc, track.kind);
-                if (!vaga) continue;
-                await vaga.sender.replaceTrack(track);
-                if (track.kind === 'video' && item.quality) {
-                  void ajustarSender(vaga.sender, item.quality);
+                if (vaga) {
+                  await vaga.sender.replaceTrack(track);
+                  if (track.kind === 'video' && item.quality) {
+                    void ajustarSender(vaga.sender, item.quality);
+                  }
+                } else {
+                  extrasParaRenegociar.push({
+                    track,
+                    stream: item.stream,
+                    quality: item.quality,
+                  });
                 }
               }
             }
@@ -476,14 +563,35 @@ export function useCall() {
 
           const answer = await pc.createAnswer();
           await pc.setLocalDescription(answer);
-          enviar({ type: 'answer', to: msg.from, sdp: pc.localDescription });
+          enviar({
+            type: 'answer',
+            to: msg.from,
+            sdp: pc.localDescription,
+            description: pc.localDescription,
+          });
+
+          // Se sobraram faixas locais além dos slots iniciais do SFU, abre
+          // transceivers extras e renegocia logo após enviar o answer.
+          if (extrasParaRenegociar.length > 0) {
+            for (const extra of extrasParaRenegociar) {
+              const t = pc.addTransceiver(extra.track, {
+                direction: 'sendonly',
+                streams: [extra.stream],
+              });
+              if (extra.track.kind === 'video' && extra.quality) {
+                void ajustarSender(t.sender, extra.quality);
+              }
+            }
+            await fazerOferta(msg.from);
+          }
           return;
         }
         case 'answer': {
-          if (!msg.from || !msg.sdp) return;
+          const desc = msg.sdp ?? msg.description;
+          if (!msg.from || !desc) return;
           const pc = peersRef.current.get(msg.from);
           if (pc) {
-            await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
+            await pc.setRemoteDescription(new RTCSessionDescription(desc));
             await aplicarCandidatosPendentes(msg.from, pc);
           }
           return;
@@ -497,7 +605,9 @@ export function useCall() {
             candidatosPendentesRef.current.set(msg.from, fila);
             return;
           }
-          try { await pc.addIceCandidate(new RTCIceCandidate(msg.candidate)); } catch {}
+          try {
+            await pc.addIceCandidate(new RTCIceCandidate(msg.candidate));
+          } catch {}
         }
       }
     },
@@ -513,11 +623,6 @@ export function useCall() {
 
   const MAX_TENTATIVAS = 6;
 
-  /**
-   * Tenta reconectar com espera crescente (1s, 2s, 4s… até 15s). Enquanto
-   * tenta, a pessoa continua na tela da chamada com um aviso - só volta para
-   * o formulário quando não há mais o que tentar.
-   */
   const agendarReconexao = useCallback(() => {
     const dados = dadosRef.current;
     if (!dados) {
@@ -537,25 +642,19 @@ export function useCall() {
 
     tentativasRef.current += 1;
     setReconectando(true);
-    const espera = Math.min(1000 * 2 ** (tentativasRef.current - 1), 15000) * (0.8 + Math.random() * 0.4);
+    const espera =
+      Math.min(1000 * 2 ** (tentativasRef.current - 1), 15000) * (0.8 + Math.random() * 0.4);
 
     if (reconexaoTimerRef.current) clearTimeout(reconexaoTimerRef.current);
     reconexaoTimerRef.current = setTimeout(() => {
       if (desligandoRef.current) return;
-      conectarRef.current(dados, true).catch(() => {
-        // Falhou de novo: o onclose desta tentativa agenda a próxima.
-      });
+      conectarRef.current(dados, true).catch(() => {});
     }, espera);
   }, []);
 
   const conectar = useCallback(
-    (
-      { servidor, nome, sala }: { servidor: string; nome: string; sala: string },
-      ehReconexao = false
-    ) =>
+    ({ servidor, nome, sala, senha }: DadosConexao, ehReconexao = false) =>
       new Promise<void>((resolve, reject) => {
-        // Sem esquema explícito numa página http, há mais de um endereço
-        // plausível (ws:// e wss://). Tenta em ordem em vez de adivinhar um só.
         const candidatos = candidatosDeServidor(servidor);
         const url = candidatos[0];
         if (!url) {
@@ -564,26 +663,16 @@ export function useCall() {
         }
         const proximo = candidatos[1];
         let abriuAlgumaVez = false;
+        let resolvido = false;
 
-        // Uma tentativa manual zera o contador: quem clicou de novo merece
-        // o ciclo inteiro de tentativas outra vez.
         if (!ehReconexao) {
           tentativasRef.current = 0;
           setReconectando(false);
         }
 
-        // Guardado para a reconexão automática poder repetir a entrada sem
-        // pedir tudo de novo.
-        dadosRef.current = { servidor, nome, sala };
+        dadosRef.current = { servidor, nome, sala, senha };
         desligandoRef.current = false;
         setConectando(true);
-        // O erro NÃO é limpo aqui.
-        //
-        // Limpar ao começar a tentativa fazia a explicação sumir no instante em
-        // que a pessoa clicava de novo - e este texto é justamente o que diz
-        // que falta TLS no servidor, que é longo e ninguém termina de ler antes
-        // de tentar outra vez. Ele sai sozinho quando a conexão abre (onopen),
-        // ou é substituído pelo motivo da falha seguinte.
 
         let ws: WebSocket;
         try {
@@ -595,15 +684,16 @@ export function useCall() {
         }
         wsRef.current = ws;
 
-        // O WebSocket não conta o motivo da falha (por segurança), então um
-        // timeout explícito dá uma mensagem melhor que "erro desconhecido".
         const limite = setTimeout(() => {
           if (ws.readyState !== WebSocket.OPEN) {
-            try { ws.close(); } catch {}
+            try {
+              ws.close();
+            } catch {}
             setConectando(false);
-            reject(
-              new Error(motivoDaFalha(url))
-            );
+            if (!resolvido) {
+              resolvido = true;
+              reject(new Error(motivoDaFalha(url)));
+            }
           }
         }, 10000);
 
@@ -611,7 +701,10 @@ export function useCall() {
           clearTimeout(limite);
           if (wsRef.current !== ws) {
             ws.close();
-            reject(new Error('Conexão substituída.'));
+            if (!resolvido) {
+              resolvido = true;
+              reject(new Error('Conexão substituída.'));
+            }
             return;
           }
           abriuAlgumaVez = true;
@@ -619,14 +712,27 @@ export function useCall() {
           setConectando(false);
           setReconectando(false);
           setErro('');
-          enviar({ type: 'join', roomId: sala || 'call1', name: nome || 'Visitante' });
+          setPrecisaDeSenha(null);
+
+          const joinPayload: Record<string, unknown> = {
+            type: 'join',
+            roomId: sala || 'call1',
+            name: nome || 'Visitante',
+          };
+          if (senha && senha.trim()) {
+            joinPayload.password = senha.trim();
+          }
+          enviar(joinPayload);
 
           pingTimerRef.current = setInterval(() => {
             enviadoEmRef.current = performance.now();
             enviar({ type: 'ping', timestamp: Date.now(), rtt: pingMsRef.current });
           }, 2000);
 
-          resolve();
+          if (!resolvido) {
+            resolvido = true;
+            resolve();
+          }
         };
 
         ws.onmessage = (ev) => {
@@ -638,14 +744,27 @@ export function useCall() {
           } catch {}
         };
 
-        // Se o primeiro esquema não abrir, tenta o outro antes de desistir -
-        // é o caso de quem digita só "meuservidor.com:25640".
         let tentouAlternativo = false;
         const tentarAlternativo = () => {
           if (tentouAlternativo || !proximo || abriuAlgumaVez) return false;
           tentouAlternativo = true;
           clearTimeout(limite);
-          conectarRef.current({ servidor: proximo, nome, sala }, ehReconexao).then(resolve, reject);
+          conectarRef
+            .current({ servidor: proximo, nome, sala, senha }, ehReconexao)
+            .then(
+              () => {
+                if (!resolvido) {
+                  resolvido = true;
+                  resolve();
+                }
+              },
+              (err) => {
+                if (!resolvido) {
+                  resolvido = true;
+                  reject(err);
+                }
+              }
+            );
           return true;
         };
 
@@ -655,26 +774,33 @@ export function useCall() {
           if (desligandoRef.current || ws.readyState === WebSocket.OPEN) return;
           if (tentarAlternativo()) return;
           setConectando(false);
-          reject(new Error(motivoDaFalha(url)));
+          if (!resolvido) {
+            resolvido = true;
+            reject(new Error(motivoDaFalha(url)));
+          }
         };
 
-        ws.onclose = () => {
+        ws.onclose = (ev) => {
           clearTimeout(limite);
           if (wsRef.current !== ws) {
-            reject(new Error('Conexão substituída.'));
+            if (!resolvido) {
+              resolvido = true;
+              reject(new Error('Conexão substituída.'));
+            }
             return;
           }
           if (pingTimerRef.current) clearInterval(pingTimerRef.current);
-          // Fechou sem nunca ter aberto: ainda vale tentar o outro esquema.
+
           if (!abriuAlgumaVez && !desligandoRef.current && tentarAlternativo()) return;
-          // As conexões P2P morrem junto: sem sinalização não dá para
-          // renegociar, e reentrar na sala refaz tudo do zero.
+
           for (const pc of peersRef.current.values()) pc.close();
           peersRef.current.clear();
           candidatosPendentesRef.current.clear();
           meuIdRef.current = null;
           nomesRef.current.clear();
           metaRef.current.clear();
+          modoSfuRef.current = false;
+          setModoSfu(false);
           setParticipantes([]);
           setStreams((atual) => atual.filter((s) => s.local));
 
@@ -684,9 +810,77 @@ export function useCall() {
             return;
           }
 
-          // Quedas acontecem por motivos banais - o celular bloqueou a tela,
-          // trocou de Wi-Fi, o proxy cortou por ociosidade. Devolver a pessoa
-          // para o formulário nesses casos é pior do que tentar de novo.
+          // Rejeição por senha (4001/1008 ou motivo com "senha"): abre modal de senha
+          // sob demanda sem poluir o lobby com erro genérico.
+          if (ehRejeicaoDeSenha(ev.code, ev.reason)) {
+            if (reconexaoTimerRef.current) clearTimeout(reconexaoTimerRef.current);
+            const jaTentouComSenha = Boolean(dadosRef.current?.senha?.trim());
+            dadosRef.current = null;
+            tentativasRef.current = 0;
+            for (const item of streamsLocaisRef.current) {
+              for (const track of item.stream.getTracks()) {
+                try {
+                  track.stop();
+                } catch {}
+              }
+            }
+            streamsLocaisRef.current = [];
+            setStreams([]);
+            setConectado(false);
+            setConectando(false);
+            setReconectando(false);
+            setErro('');
+            const mensagem = mensagemDeSenha(ev.reason);
+            setPrecisaDeSenha({
+              mensagem,
+              incorreta: jaTentouComSenha,
+            });
+            if (!resolvido) {
+              resolvido = true;
+              reject(new ErroSenhaNecessaria(mensagem));
+            }
+            return;
+          }
+
+          // Rejeição permanente do servidor (ex: 1013 sala cheia):
+          // para imediatamente, exibe o erro e NÃO entra em loop de reconexão.
+          const erroPermanente = mensagemRejeicaoPermanente(ev.code, ev.reason);
+          if (erroPermanente) {
+            if (reconexaoTimerRef.current) clearTimeout(reconexaoTimerRef.current);
+            dadosRef.current = null;
+            tentativasRef.current = 0;
+            for (const item of streamsLocaisRef.current) {
+              for (const track of item.stream.getTracks()) {
+                try {
+                  track.stop();
+                } catch {}
+              }
+            }
+            streamsLocaisRef.current = [];
+            setStreams([]);
+            setConectado(false);
+            setConectando(false);
+            setReconectando(false);
+            setErro(erroPermanente);
+            if (!resolvido) {
+              resolvido = true;
+              reject(new Error(erroPermanente));
+            }
+            return;
+          }
+
+          if (!abriuAlgumaVez) {
+            setConectado(false);
+            setConectando(false);
+            const msg = motivoDaFalha(url);
+            setErro(msg);
+            if (!resolvido) {
+              resolvido = true;
+              reject(new Error(msg));
+            }
+            return;
+          }
+
           agendarReconexao();
         };
       }),
@@ -697,8 +891,6 @@ export function useCall() {
     conectarRef.current = conectar;
   }, [conectar]);
 
-  // No celular, sair do app costuma matar o socket sem avisar. Ao voltar, não
-  // vale esperar o próximo passo do backoff: tenta na hora.
   useEffect(() => {
     const aoVoltar = () => {
       if (document.visibilityState !== 'visible') return;
@@ -723,25 +915,38 @@ export function useCall() {
     if (reconexaoTimerRef.current) clearTimeout(reconexaoTimerRef.current);
     dadosRef.current = null;
     tentativasRef.current = 0;
+    modoSfuRef.current = false;
+    setModoSfu(false);
     setReconectando(false);
     for (const item of streamsLocaisRef.current) {
       for (const track of item.stream.getTracks()) {
-        try { track.stop(); } catch {}
+        try {
+          track.stop();
+        } catch {}
       }
     }
     streamsLocaisRef.current = [];
     setStreams([]);
-    try { wsRef.current?.close(); } catch {}
+    try {
+      wsRef.current?.close();
+    } catch {}
   }, []);
 
   useEffect(() => () => desconectar(), [desconectar]);
+
+  const limparPedidoSenha = useCallback(() => {
+    setPrecisaDeSenha(null);
+  }, []);
 
   return {
     conectado,
     conectando,
     reconectando,
+    modoSfu,
     erro,
     setErro,
+    precisaDeSenha,
+    limparPedidoSenha,
     streams,
     participantes,
     pingMs,

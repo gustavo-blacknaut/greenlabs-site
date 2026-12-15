@@ -1,6 +1,6 @@
 import type { Metadata, Viewport } from 'next';
 import '@/app/globals.css';
-import { sans } from '@/lib/fonts';
+import { display, mono, sans } from '@/lib/fonts';
 import { cn } from '@/lib/utils';
 
 const SITE = 'https://labs.greencodes.com.br';
@@ -53,12 +53,9 @@ export const metadata: Metadata = {
 };
 
 export const viewport: Viewport = {
-  themeColor: '#050505',
+  themeColor: '#05070A',
   width: 'device-width',
   initialScale: 1,
-  // A chamada ocupa a tela toda; o zoom por pinça atrapalha mais do que ajuda.
-  // O zoom do navegador (acessibilidade) continua funcionando.
-  maximumScale: 1,
   viewportFit: 'cover',
 };
 
@@ -66,8 +63,11 @@ export default function RootLayout({
   children,
 }: Readonly<{ children: React.ReactNode }>) {
   return (
-    <html lang="pt-BR">
-      <body className={cn('min-h-screen bg-background antialiased', sans.variable)}>
+    <html
+      lang="pt-BR"
+      className={cn(display.variable, sans.variable, mono.variable)}
+    >
+      <body className="min-h-screen bg-[#05070A] text-[#F4FFF8] antialiased selection:bg-[#37FF94]/25 selection:text-[#F4FFF8]">
         {children}
       </body>
     </html>

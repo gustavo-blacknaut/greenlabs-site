@@ -3,63 +3,86 @@
 import { useEffect, useState } from 'react';
 import Image from 'next/image';
 import Link from 'next/link';
-import { ArrowLeft, Loader2, LogIn } from 'lucide-react';
-import { QUALIDADES, checarMixedContent, normalizarServidor } from '@/lib/webrtc';
+import {
+  Activity,
+  ArrowLeft,
+  CheckCircle2,
+  Eye,
+  EyeOff,
+  Loader2,
+  Lock,
+  LogIn,
+  WifiOff,
+  X,
+} from 'lucide-react';
+import { checarMixedContent, normalizarServidor } from '@/lib/webrtc';
 import { PONTE_PUBLICA, SERVIDORES_PUBLICOS, montarPelaPonte } from '@/lib/servers';
 import {
   carregarPreferencias,
   carregarServidoresRecentes,
   esquecerServidor,
 } from '@/lib/storage';
+import type { PedidoDeSenha } from '@/lib/useCall';
+import { cn } from '@/lib/utils';
 
 type Props = {
   conectando: boolean;
   erro: string;
+  precisaDeSenha: PedidoDeSenha | null;
   temTela: boolean;
-  qualidade: string;
-  onQualidadeChange: (id: string) => void;
-  onEntrar: (dados: { nome: string; servidor: string; sala: string }) => void;
+  onFecharPedidoSenha: () => void;
+  onEntrar: (dados: { nome: string; servidor: string; sala: string; senha?: string }) => void;
 };
 
-const campo =
-  'w-full px-4 py-3.5 rounded-xl bg-white/[0.04] border border-white/10 text-white ' +
-  'placeholder:text-zinc-600 font-medium outline-none transition-colors ' +
-  'focus:border-green-500/50 focus:bg-green-500/[0.06]';
+type HealthState =
+  | { status: 'idle' }
+  | { status: 'checking' }
+  | { status: 'ok'; ms: number; detalhe?: string }
+  | { status: 'fail'; motivo: string };
 
-const rotulo = 'block text-[11px] font-black uppercase tracking-[0.2em] text-zinc-500 mb-2';
+const campo =
+  'w-full px-4 py-3 rounded-xl bg-[#0B0F17] border border-[#1E293B] text-[#F4FFF8] ' +
+  'placeholder:text-[#64748B] font-medium outline-none transition-colors ' +
+  'focus:border-[#37FF94]/60 focus:bg-[#0D2B1F]/25';
+
+const rotulo =
+  'block font-mono text-[10px] font-semibold uppercase tracking-[0.2em] text-[#94A3B8] mb-2';
+
+function derivarHttpBase(wsUrl: string): string | null {
+  try {
+    const httpUrl = wsUrl.replace(/^wss:\/\//i, 'https://').replace(/^ws:\/\//i, 'http://');
+    const parsed = new URL(httpUrl);
+    return `${parsed.protocol}//${parsed.host}`;
+  } catch {
+    return null;
+  }
+}
 
 export default function EntrarSala({
   conectando,
   erro,
+  precisaDeSenha,
   temTela,
-  qualidade,
-  onQualidadeChange,
+  onFecharPedidoSenha,
   onEntrar,
 }: Props) {
   const [nome, setNome] = useState('');
   const [servidor, setServidor] = useState('');
   const [sala, setSala] = useState('call1');
+  const [criarComSenha, setCriarComSenha] = useState(false);
+  const [senhaNova, setSenhaNova] = useState('');
+  const [mostrarSenhaNova, setMostrarSenhaNova] = useState(false);
+  const [senhaModal, setSenhaModal] = useState('');
+  const [mostrarSenhaModal, setMostrarSenhaModal] = useState(false);
   const [recentes, setRecentes] = useState<string[]>([]);
+  const [health, setHealth] = useState<HealthState>({ status: 'idle' });
 
-  // O lint do React reclama de setState dentro de efeito, e com razão na maior
-  // parte dos casos. Aqui não há alternativa: os valores vêm do localStorage e
-  // da URL, que não existem quando o HTML estático é gerado. Calcular na
-  // inicialização do useState renderizaria vazio no servidor e preenchido no
-  // cliente - erro de hidratação. Este é o caminho que o próprio React indica
-  // para semear estado a partir do navegador, e roda uma vez só.
   /* eslint-disable react-hooks/set-state-in-effect */
   useEffect(() => {
     const prefs = carregarPreferencias();
     setNome(prefs.nome);
     setRecentes(carregarServidoresRecentes());
 
-    // O link de convite traz o servidor e a sala na própria URL, e eles ganham
-    // das preferências: quem abriu um convite quer entrar NAQUELA sala, não na
-    // última em que esteve.
-    //
-    // Lido do window, e não pelo useSearchParams: o site é exportado estático,
-    // e lá aquele hook exige um limite de Suspense em volta da página inteira
-    // só para ler dois campos.
     const url = new URLSearchParams(window.location.search);
     const servidorDoConvite = url.get('servidor');
     const salaDoConvite = url.get('sala');
@@ -72,9 +95,6 @@ export default function EntrarSala({
   const normalizado = normalizarServidor(servidor);
   const avisoMisto = normalizado ? checarMixedContent(normalizado) : null;
 
-  // A oferta só aparece quando a tentativa falhou numa página segura contra um
-  // endereço wss:// - que é a assinatura de "o servidor não tem TLS". Mostrar
-  // antes de falhar seria empurrar um intermediário para quem não precisa dele.
   const pelaPonte = montarPelaPonte(servidor);
   const ofereceRota =
     !!erro &&
@@ -85,80 +105,196 @@ export default function EntrarSala({
     window.location.protocol === 'https:';
   const podeEntrar = nome.trim().length > 0 && servidor.trim().length > 0 && !conectando;
 
+  const testarServidor = async () => {
+    if (!normalizado) return;
+    const base = derivarHttpBase(normalizado);
+    if (!base) {
+      setHealth({ status: 'fail', motivo: 'Endereço inválido' });
+      return;
+    }
+
+    setHealth({ status: 'checking' });
+
+    const tentarHttp = async (path: string) => {
+      const controller = new AbortController();
+      const timer = window.setTimeout(() => controller.abort(), 2500);
+      const inicio = performance.now();
+      try {
+        const res = await fetch(`${base}${path}`, {
+          method: 'GET',
+          cache: 'no-store',
+          signal: controller.signal,
+        });
+        const ms = Math.max(1, Math.round(performance.now() - inicio));
+        let detalhe: string | undefined;
+        try {
+          const text = await res.text();
+          if (text.trim().startsWith('{')) {
+            const json = JSON.parse(text) as Record<string, unknown>;
+            const partes: string[] = [];
+            if (typeof json.rooms === 'number') partes.push(`${json.rooms} salas`);
+            if (partes.length) detalhe = partes.join(' · ');
+          }
+        } catch {}
+        return { ok: res.ok || res.status < 500, ms, detalhe };
+      } finally {
+        window.clearTimeout(timer);
+      }
+    };
+
+    const tentarWebSocket = () =>
+      new Promise<{ ok: boolean; ms: number }>((resolve) => {
+        const inicio = performance.now();
+        let concluido = false;
+        let ws: WebSocket;
+        try {
+          ws = new WebSocket(normalizado);
+        } catch {
+          resolve({ ok: false, ms: 0 });
+          return;
+        }
+        const finalizar = (ok: boolean) => {
+          if (concluido) return;
+          concluido = true;
+          window.clearTimeout(timer);
+          const ms = Math.max(1, Math.round(performance.now() - inicio));
+          try {
+            if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
+              ws.close(1000, 'ping');
+            }
+          } catch {}
+          resolve({ ok, ms });
+        };
+        const timer = window.setTimeout(() => finalizar(false), 4500);
+        ws.onopen = () => finalizar(true);
+        ws.onerror = () => finalizar(false);
+        ws.onclose = () => finalizar(false);
+      });
+
+    try {
+      const stats = await tentarHttp('/stats');
+      if (stats.ok) {
+        setHealth({ status: 'ok', ms: stats.ms, detalhe: stats.detalhe });
+        return;
+      }
+    } catch {
+      // Fallback para medição direta via WebSocket.
+    }
+
+    const wsProbe = await tentarWebSocket();
+    if (wsProbe.ok) {
+      setHealth({ status: 'ok', ms: wsProbe.ms, detalhe: 'Online' });
+      return;
+    }
+
+    setHealth({
+      status: 'fail',
+      motivo: 'Servidor inacessível ou offline',
+    });
+  };
+
+  const enviarModalSenha = () => {
+    if (!senhaModal.trim() || conectando) return;
+    onEntrar({
+      nome: nome.trim(),
+      servidor: servidor.trim(),
+      sala: sala.trim() || 'call1',
+      senha: senhaModal.trim(),
+    });
+  };
+
   return (
-    <div className="min-h-dvh flex items-center justify-center px-4 py-10 relative overflow-hidden">
-      <div className="absolute inset-0 -z-10" aria-hidden="true">
-        <div className="absolute top-1/4 left-1/2 -translate-x-1/2 w-[500px] h-[500px] bg-green-500/10 rounded-full blur-[120px]" />
-        <div className="absolute inset-0 bg-[linear-gradient(rgba(255,255,255,0.02)_1px,transparent_1px),linear-gradient(90deg,rgba(255,255,255,0.02)_1px,transparent_1px)] bg-[size:64px_64px]" />
+    <div className="min-h-dvh flex items-center justify-center px-3.5 sm:px-4 py-8 sm:py-10 relative overflow-x-clip bg-[#05070A]">
+      <div
+        className="absolute inset-0 -z-10 overflow-hidden pointer-events-none"
+        aria-hidden="true"
+      >
+        <div className="absolute -top-24 -left-24 w-[480px] h-[480px] bg-[#37FF94]/[0.09] rounded-full blur-[130px]" />
+        <div className="absolute -bottom-24 -right-24 w-[460px] h-[460px] bg-[#53A8FF]/[0.08] rounded-full blur-[130px]" />
+        <div className="absolute inset-0 studio-grid" />
       </div>
 
       <form
-        className="w-full max-w-md bg-zinc-900/50 border border-white/10 backdrop-blur-xl rounded-[2rem] p-7 sm:p-9"
+        className="w-full max-w-md bg-[#0B0F17]/85 border border-white/[0.08] backdrop-blur-xl rounded-3xl p-5 sm:p-8 shadow-[0_32px_90px_-20px_rgba(0,0,0,0.95)]"
         onSubmit={(e) => {
           e.preventDefault();
-          if (podeEntrar) onEntrar({ nome: nome.trim(), servidor: servidor.trim(), sala: sala.trim() || 'call1' });
+          if (podeEntrar) {
+            setSenhaModal('');
+            onEntrar({
+              nome: nome.trim(),
+              servidor: servidor.trim(),
+              sala: sala.trim() || 'call1',
+              senha: criarComSenha && senhaNova.trim() ? senhaNova.trim() : undefined,
+            });
+          }
         }}
       >
         <div className="flex flex-col items-center text-center mb-7">
-          <Image src="/images/logo-192.png" alt="" width={52} height={52} className="object-contain mb-3" priority />
-          <h1 className="text-2xl font-black tracking-tighter text-white">Entrar numa sala</h1>
-          <p className="text-zinc-500 text-sm mt-1.5 font-medium leading-relaxed">
-            Sem cadastro. Só o endereço de quem está hospedando e como você quer aparecer.
+          <Image
+            src="/images/logo-192.png"
+            alt="GreenLabs"
+            width={52}
+            height={52}
+            className="object-contain mb-3.5"
+            priority
+          />
+          <h1 className="font-display text-2xl font-bold tracking-tight text-[#F4FFF8]">
+            Entrar numa sala
+          </h1>
+          <p className="text-[#94A3B8] text-sm mt-1.5 leading-relaxed">
+            Sem cadastro. Escolha um apelido e entre na sala.
           </p>
         </div>
 
         {erro && (
-          <p className="mb-5 px-4 py-3 rounded-xl border border-red-500/30 bg-red-500/10 text-red-300 text-sm leading-relaxed">
+          <div
+            role="alert"
+            className="mb-5 px-4 py-3 rounded-xl border border-[#FF4D5A]/40 bg-[#2D1218] text-[#FF4D5A] text-sm leading-relaxed font-medium"
+          >
             {erro}
-          </p>
+          </div>
         )}
 
-        {/*
-          A saída, oferecida no momento em que a pessoa está travada.
-          Antes o erro explicava o problema e parava aí - e o problema é de uma
-          regra do navegador, então quem lia não tinha o que fazer com a
-          informação. Aqui vão as duas saídas reais, com o custo de cada uma
-          escrito: ambos dependem do provedor que encaminha a sinalizacao.
-        */}
         {ofereceRota && (
-          <div className="mb-5 px-4 py-3.5 rounded-xl border border-amber-500/30 bg-amber-500/[0.07]">
+          <div className="mb-5 px-4 py-3.5 rounded-xl border border-amber-500/35 bg-amber-500/[0.08]">
             <p className="text-amber-300 text-sm font-bold mb-2">
-              O servidor não tem certificado. Duas saídas:
+              Esse servidor não tem conexão segura (HTTPS). Duas saídas:
             </p>
-            <p className="text-zinc-400 text-xs leading-relaxed mb-3">
-              <strong className="text-zinc-200">Se o servidor é seu</strong>, suba
-              com <code className="px-1 py-0.5 rounded bg-white/10 text-zinc-200">--tunnel</code>:
-              ele entrega um endereço <code className="px-1 py-0.5 rounded bg-white/10 text-zinc-200">wss://</code>{' '}
-              pronto, com a sinalização encaminhada pelo provedor do túnel.
-              No modo SFU, a porta UDP de mídia também precisa estar acessível.
+            <p className="text-[#94A3B8] text-xs leading-relaxed mb-3">
+              <strong className="text-[#F4FFF8]">Se o servidor é seu</strong>, rode com{' '}
+              <code className="px-1.5 py-0.5 rounded bg-[#161F2E] text-[#37FF94]">--tunnel</code>{' '}
+              para gerar um endereço seguro pronto.
             </p>
-            <p className="text-zinc-400 text-xs leading-relaxed mb-3">
-              <strong className="text-zinc-200">Ou passe pela ponte</strong> -
-              ela recebe <code className="px-1 py-0.5 rounded bg-white/10 text-zinc-200">wss://</code>{' '}
-              e repassa para o seu servidor. Só a sinalização passa por lá; vídeo
-              e áudio seguem o modo da sala: direto em P2P ou pelo servidor SFU.{' '}
+            <p className="text-[#94A3B8] text-xs leading-relaxed mb-3">
+              <strong className="text-[#F4FFF8]">Ou use a ponte pública</strong> para conectar pelo
+              navegador.{' '}
               <span className="text-amber-300/90">
-                Quem opera a ponte vê quem entrou em qual sala - não vê a imagem
-                nem o som.
+                Ela só ajuda a conectar a sala e não vê sua imagem nem seu som.
               </span>
             </p>
             <button
               type="button"
-              onClick={() => setServidor(pelaPonte!)}
-              className="w-full px-4 py-2.5 rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-200 text-xs font-black uppercase tracking-widest hover:bg-amber-500/20 transition-colors"
+              onClick={() => {
+                setServidor(pelaPonte!);
+                setHealth({ status: 'idle' });
+              }}
+              className="w-full px-4 py-2.5 rounded-xl border border-amber-500/40 bg-amber-500/15 text-amber-200 font-mono text-xs font-bold uppercase tracking-wider hover:bg-amber-500/25 transition-colors"
             >
               Usar a ponte de {PONTE_PUBLICA}
             </button>
           </div>
         )}
+
         {avisoMisto && (
-          <p className="mb-5 px-4 py-3 rounded-xl border border-amber-500/30 bg-amber-500/10 text-amber-300 text-sm leading-relaxed">
+          <p className="mb-5 px-4 py-3 rounded-xl border border-amber-500/35 bg-amber-500/10 text-amber-300 text-sm leading-relaxed">
             {avisoMisto}
           </p>
         )}
 
-        <div className="mb-5">
-          <label htmlFor="gl-nome" className={rotulo}>Seu apelido</label>
+        <div className="mb-4">
+          <label htmlFor="gl-nome" className={rotulo}>
+            Seu apelido
+          </label>
           <input
             id="gl-nome"
             className={campo}
@@ -171,53 +307,100 @@ export default function EntrarSala({
         </div>
 
         <div className="mb-3">
-          <label htmlFor="gl-servidor" className={rotulo}>Servidor</label>
+          <div className="flex items-center justify-between mb-2">
+            <label htmlFor="gl-servidor" className={cn(rotulo, 'mb-0')}>
+              Servidor
+            </label>
+            {normalizado && (
+              <button
+                type="button"
+                onClick={testarServidor}
+                disabled={health.status === 'checking'}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-[#1E293B] bg-[#161F2E] hover:border-[#53A8FF]/50 text-[#53A8FF] font-mono text-[10px] font-semibold uppercase tracking-wider transition-colors disabled:opacity-50"
+              >
+                {health.status === 'checking' ? (
+                  <Loader2 size={11} className="animate-spin" aria-hidden="true" />
+                ) : (
+                  <Activity size={11} aria-hidden="true" />
+                )}
+                Testar ping
+              </button>
+            )}
+          </div>
+
           <input
             id="gl-servidor"
-            className={campo}
+            className={cn(campo, 'font-mono text-sm')}
             value={servidor}
-            onChange={(e) => setServidor(e.target.value)}
+            onChange={(e) => {
+              setServidor(e.target.value);
+              setHealth({ status: 'idle' });
+            }}
             placeholder="exemplo.com:25640"
             autoComplete="url"
             inputMode="url"
             autoCapitalize="none"
             spellCheck={false}
           />
+
           {normalizado && (
-            <p className="mt-2 text-xs text-zinc-600 font-medium break-all">
-              Conecta em <span className="text-zinc-400">{normalizado}</span>
-            </p>
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+              <p className="font-mono text-[11px] text-[#64748B] break-all">
+                Conecta em <span className="text-[#94A3B8]">{normalizado}</span>
+              </p>
+
+              {health.status === 'ok' && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#0D2B1F] border border-[#37FF94]/35 text-[#37FF94] font-mono text-[10px] font-bold">
+                  <CheckCircle2 size={11} aria-hidden="true" />
+                  {health.ms}ms{health.detalhe ? ` · ${health.detalhe}` : ''}
+                </span>
+              )}
+              {health.status === 'fail' && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#2D1218] border border-[#FF4D5A]/35 text-[#FF4D5A] font-mono text-[10px] font-semibold">
+                  <WifiOff size={11} aria-hidden="true" />
+                  {health.motivo}
+                </span>
+              )}
+            </div>
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 mb-5">
-          <span className="text-xs text-zinc-600 font-bold">Sem servidor?</span>
+        <div className="flex flex-wrap items-center gap-2 mb-4">
+          <span className="text-xs text-[#64748B] font-semibold">Sem servidor?</span>
           {SERVIDORES_PUBLICOS.map((s) => (
             <button
               key={s.id}
               type="button"
-              onClick={() => setServidor(s.endereco)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-green-500/30 bg-green-500/10 text-green-400 text-xs font-bold hover:bg-green-500/20 transition-colors"
+              onClick={() => {
+                setServidor(s.endereco);
+                setHealth({ status: 'idle' });
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-[#37FF94]/35 bg-[#0D2B1F] text-[#37FF94] text-xs font-semibold hover:bg-[#37FF94]/20 transition-colors"
             >
-              <span className="px-1.5 py-0.5 rounded bg-green-500/20 text-[10px] font-black">{s.regiao}</span>
+              <span className="px-1.5 py-0.5 rounded bg-[#37FF94]/20 font-mono text-[10px] font-bold">
+                {s.regiao}
+              </span>
               {s.nome}
             </button>
           ))}
         </div>
 
         {recentes.length > 0 && (
-          <div className="flex flex-wrap gap-2 mb-5">
+          <div className="flex flex-wrap gap-1.5 mb-4">
             {recentes.map((endereco) => (
               <button
                 key={endereco}
                 type="button"
-                onClick={() => setServidor(endereco)}
+                onClick={() => {
+                  setServidor(endereco);
+                  setHealth({ status: 'idle' });
+                }}
                 onContextMenu={(e) => {
                   e.preventDefault();
                   setRecentes(esquecerServidor(endereco));
                 }}
                 title="Clique para usar · botão direito para remover"
-                className="px-3 py-1.5 rounded-full border border-white/10 bg-white/[0.03] text-zinc-500 text-xs font-medium hover:text-white hover:border-green-500/30 transition-colors max-w-full truncate"
+                className="px-2.5 py-1 rounded-lg border border-[#1E293B] bg-[#0B0F17] text-[#94A3B8] font-mono text-[11px] hover:text-[#F4FFF8] hover:border-[#37FF94]/40 transition-colors max-w-full truncate"
               >
                 {endereco}
               </button>
@@ -225,38 +408,81 @@ export default function EntrarSala({
           </div>
         )}
 
-        <div className="grid grid-cols-2 gap-3 mb-7">
-          <div>
-            <label htmlFor="gl-sala" className={rotulo}>Sala</label>
-            <input
-              id="gl-sala"
-              className={campo}
-              value={sala}
-              onChange={(e) => setSala(e.target.value)}
-              placeholder="call1"
-              autoCapitalize="none"
-              spellCheck={false}
-            />
-          </div>
-          <div>
-            <label htmlFor="gl-qualidade" className={rotulo}>Qualidade</label>
-            <select
-              id="gl-qualidade"
-              className={campo}
-              value={qualidade}
-              onChange={(e) => onQualidadeChange(e.target.value)}
+        <div className="mb-4">
+          <label htmlFor="gl-sala" className={rotulo}>
+            Sala
+          </label>
+          <input
+            id="gl-sala"
+            className={cn(campo, 'font-mono text-sm')}
+            value={sala}
+            onChange={(e) => setSala(e.target.value)}
+            placeholder="call1"
+            autoCapitalize="none"
+            spellCheck={false}
+          />
+        </div>
+
+        {/* Optional collapsed toggle for creating a password-protected room */}
+        <div className="mb-6">
+          {!criarComSenha ? (
+            <button
+              type="button"
+              onClick={() => setCriarComSenha(true)}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-[#64748B] hover:text-[#94A3B8] transition-colors"
             >
-              {QUALIDADES.map((q) => (
-                <option key={q.id} value={q.id} className="bg-zinc-900">{q.label}</option>
-              ))}
-            </select>
-          </div>
+              <Lock size={12} aria-hidden="true" />
+              Criar sala com senha
+            </button>
+          ) : (
+            <div className="rounded-2xl border border-[#1E293B] bg-[#05070A]/60 p-3.5">
+              <div className="flex items-center justify-between mb-2">
+                <label htmlFor="gl-senha-nova" className={cn(rotulo, 'mb-0')}>
+                  Definir senha da sala
+                </label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCriarComSenha(false);
+                    setSenhaNova('');
+                  }}
+                  className="text-[11px] font-medium text-[#64748B] hover:text-[#F4FFF8] transition-colors"
+                >
+                  Remover
+                </button>
+              </div>
+              <div className="relative">
+                <Lock
+                  size={15}
+                  className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[#64748B] pointer-events-none"
+                  aria-hidden="true"
+                />
+                <input
+                  id="gl-senha-nova"
+                  type={mostrarSenhaNova ? 'text' : 'password'}
+                  className={cn(campo, 'pl-10 pr-11')}
+                  value={senhaNova}
+                  onChange={(e) => setSenhaNova(e.target.value)}
+                  placeholder="Digite uma senha"
+                  autoComplete="off"
+                />
+                <button
+                  type="button"
+                  onClick={() => setMostrarSenhaNova((v) => !v)}
+                  aria-label={mostrarSenhaNova ? 'Ocultar senha' : 'Mostrar senha'}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 rounded-lg text-[#64748B] hover:text-[#F4FFF8] transition-colors"
+                >
+                  {mostrarSenhaNova ? <EyeOff size={15} /> : <Eye size={15} />}
+                </button>
+              </div>
+            </div>
+          )}
         </div>
 
         <button
           type="submit"
           disabled={!podeEntrar}
-          className="w-full min-h-[52px] rounded-2xl bg-gradient-to-r from-green-500 to-emerald-500 text-black font-black text-sm uppercase tracking-widest flex items-center justify-center gap-2.5 transition-all hover:shadow-[0_0_30px_rgba(34,197,94,0.35)] active:scale-[0.99] disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:shadow-none"
+          className="w-full min-h-[52px] rounded-2xl bg-[#37FF94] text-[#05070A] font-display font-bold text-sm uppercase tracking-wider flex items-center justify-center gap-2.5 transition-all hover:bg-[#5BFFAA] hover:shadow-[0_0_32px_rgba(55,255,148,0.35)] active:scale-[0.99] disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:shadow-none"
         >
           {conectando ? (
             <>
@@ -272,21 +498,133 @@ export default function EntrarSala({
         </button>
 
         {!temTela && (
-          <p className="mt-5 text-xs text-zinc-600 leading-relaxed font-medium">
-            Seu navegador não permite transmitir a tela - no celular isso é
-            limitação do sistema, não do site. Você ainda assiste e entra com
-            câmera e microfone.
+          <p className="mt-5 text-xs text-[#64748B] leading-relaxed">
+            Pelo navegador do celular não dá para compartilhar a tela, mas você assiste normal e
+            pode entrar com câmera e microfone.
           </p>
         )}
 
         <Link
           href="/"
-          className="mt-6 flex items-center justify-center gap-2 text-xs font-bold uppercase tracking-widest text-zinc-600 hover:text-zinc-300 transition-colors"
+          className="mt-6 flex items-center justify-center gap-2 font-mono text-xs font-semibold uppercase tracking-widest text-[#64748B] hover:text-[#F4FFF8] transition-colors"
         >
           <ArrowLeft size={14} aria-hidden="true" />
           Voltar ao início
         </Link>
       </form>
+
+      {/* On-demand Password Prompt Modal (only shown if room/server requires password) */}
+      {precisaDeSenha && (
+        <div
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm p-3 sm:p-4"
+          onClick={() => {
+            setSenhaModal('');
+            onFecharPedidoSenha();
+          }}
+        >
+          <div
+            className="w-full max-w-sm rounded-3xl border border-white/[0.1] bg-[#0B0F17] p-5 sm:p-6 shadow-[0_32px_80px_-20px_rgba(0,0,0,0.95)]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3 mb-4">
+              <div className="flex items-center gap-3">
+                <span className="grid place-items-center w-10 h-10 rounded-xl bg-[#0D2B1F] border border-[#37FF94]/35 text-[#37FF94] shrink-0">
+                  <Lock size={18} aria-hidden="true" />
+                </span>
+                <div>
+                  <h2 className="font-display font-bold text-base text-[#F4FFF8]">
+                    {precisaDeSenha.mensagem}
+                  </h2>
+                  <p className="font-mono text-xs text-[#64748B] mt-0.5 truncate max-w-[14rem]">
+                    Sala: {sala || 'call1'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setSenhaModal('');
+                  onFecharPedidoSenha();
+                }}
+                aria-label="Fechar"
+                className="grid place-items-center w-8 h-8 rounded-lg text-[#94A3B8] hover:text-[#F4FFF8] hover:bg-[#161F2E] transition-colors shrink-0"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            {precisaDeSenha.incorreta && (
+              <p
+                role="alert"
+                className="mb-3.5 px-3.5 py-2.5 rounded-xl border border-[#FF4D5A]/40 bg-[#2D1218] text-[#FF4D5A] text-xs font-semibold"
+              >
+                Senha incorreta, tente novamente.
+              </p>
+            )}
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                enviarModalSenha();
+              }}
+            >
+              <label htmlFor="gl-senha-modal" className={rotulo}>
+                Senha
+              </label>
+              <div className="relative mb-5">
+                <Lock
+                  size={15}
+                  className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[#64748B] pointer-events-none"
+                  aria-hidden="true"
+                />
+                <input
+                  id="gl-senha-modal"
+                  type={mostrarSenhaModal ? 'text' : 'password'}
+                  className={cn(campo, 'pl-10 pr-11')}
+                  value={senhaModal}
+                  onChange={(e) => setSenhaModal(e.target.value)}
+                  placeholder="Digite a senha"
+                  autoComplete="off"
+                  autoFocus
+                />
+                <button
+                  type="button"
+                  onClick={() => setMostrarSenhaModal((v) => !v)}
+                  aria-label={mostrarSenhaModal ? 'Ocultar senha' : 'Mostrar senha'}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 rounded-lg text-[#64748B] hover:text-[#F4FFF8] transition-colors"
+                >
+                  {mostrarSenhaModal ? <EyeOff size={15} /> : <Eye size={15} />}
+                </button>
+              </div>
+
+              <div className="flex items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSenhaModal('');
+                    onFecharPedidoSenha();
+                  }}
+                  className="flex-1 py-3 rounded-xl border border-[#1E293B] bg-[#0F1520] text-[#94A3B8] hover:text-[#F4FFF8] font-display font-bold text-xs uppercase tracking-wider transition-colors"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={!senhaModal.trim() || conectando}
+                  className="flex-1 py-3 rounded-xl bg-[#37FF94] text-[#05070A] font-display font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-2 hover:bg-[#5BFFAA] transition-colors disabled:opacity-40"
+                >
+                  {conectando ? (
+                    <Loader2 size={15} className="animate-spin" aria-hidden="true" />
+                  ) : (
+                    <LogIn size={15} aria-hidden="true" />
+                  )}
+                  Entrar
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

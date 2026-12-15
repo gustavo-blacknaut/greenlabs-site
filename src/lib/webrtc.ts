@@ -27,22 +27,19 @@ export type Qualidade = {
 };
 
 export const QUALIDADES: Qualidade[] = [
-  { id: '480p30', label: '480p 30fps - leve', width: 854, height: 480, fps: 30, bitrate: 900_000 },
-  { id: '720p30', label: '720p 30fps', width: 1280, height: 720, fps: 30, bitrate: 2_200_000 },
-  { id: '1080p30', label: '1080p 30fps', width: 1920, height: 1080, fps: 30, bitrate: 4_500_000 },
+  { id: '480p24', label: '480p 24fps · mais leve', width: 854, height: 480, fps: 24, bitrate: 750_000 },
+  { id: '480p30', label: '480p 30fps · leve', width: 854, height: 480, fps: 30, bitrate: 950_000 },
+  { id: '720p30', label: '720p 30fps · padrão', width: 1280, height: 720, fps: 30, bitrate: 2_200_000 },
+  { id: '720p60', label: '720p 60fps · fluido', width: 1280, height: 720, fps: 60, bitrate: 3_800_000 },
+  { id: '1080p30', label: '1080p 30fps · Full HD', width: 1920, height: 1080, fps: 30, bitrate: 4_500_000 },
+  { id: '1080p60', label: '1080p 60fps · Full HD liso', width: 1920, height: 1080, fps: 60, bitrate: 6_500_000 },
 ];
-// Nada de 60 quadros por segundo pelo navegador.
-//
-// A captura de tela do navegador nao entrega isso de forma confiavel, e o que
-// sai e uma transmissao que promete 60 e entrega menos, gastando o dobro da
-// banda para chegar la. 1080p a 30 e o teto honesto aqui; quem quer mais tem o
-// aplicativo nativo, que captura pela placa de video.
 
 export const gerarId = (): string =>
   globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`;
 
 export function pegarQualidade(id: string): Qualidade {
-  return QUALIDADES.find((q) => q.id === id) ?? QUALIDADES[1];
+  return QUALIDADES.find((q) => q.id === id) ?? QUALIDADES[2];
 }
 
 /**
@@ -116,10 +113,8 @@ export function motivoDaFalha(urlTentada: string): string {
 
   if (paginaSegura && urlTentada.startsWith('wss://')) {
     return (
-      'Não foi possível conectar. Como este site está em HTTPS, o navegador só ' +
-      'aceita servidor com TLS (wss://) - e a maioria sobe sem. Se o servidor é ' +
-      'seu, coloque-o atrás de um proxy com certificado; se não, peça o endereço ' +
-      'wss:// a quem hospeda. O aplicativo de desktop não tem essa restrição.'
+      'Não foi possível conectar. Pelo navegador em HTTPS o servidor precisa de conexão segura ' +
+      '(wss://). Se o servidor é seu, use o link seguro do aplicativo; ou baixe o app de computador.'
     );
   }
 
@@ -181,49 +176,84 @@ export function formatarParticipantes(lista: Participante[]): ParticipanteFormat
 export const podeCompartilharTela = (): boolean =>
   typeof navigator !== 'undefined' && !!navigator.mediaDevices?.getDisplayMedia;
 
+export type DisplayMediaOptionsExtended = DisplayMediaStreamOptions & {
+  selfBrowserSurface?: 'include' | 'exclude';
+  surfaceSwitching?: 'include' | 'exclude';
+  systemAudio?: 'include' | 'exclude';
+  suppressLocalAudioPlayback?: boolean;
+};
+
+export type HTMLMediaElementWithSink = HTMLMediaElement & {
+  sinkId?: string;
+  setSinkId?: (sinkId: string) => Promise<void>;
+};
+
+export function suportaSinkId(): boolean {
+  if (typeof window === 'undefined' || typeof HTMLMediaElement === 'undefined') return false;
+  return 'setSinkId' in HTMLMediaElement.prototype;
+}
+
 /**
  * Modos de áudio ao compartilhar tela **no navegador**.
  *
- * Não existe API web para tirar o som de um app específico (o Discord, por
- * exemplo) da captura: o navegador não expõe áudio por processo, e fazer isso
- * no sistema operacional exige API nativa. É por isso que o app de Windows do
- * GreenLabs usa WASAPI, e por isso que o próprio Discord precisa de um app
- * desktop para conseguir o mesmo.
- *
- * O que dá para escolher aqui é a *fonte* - e a primeira opção resolve o caso
- * comum: compartilhando uma aba, só o áudio dela é capturado.
+ * No Chromium, passamos `selfBrowserSurface: 'exclude'`, `surfaceSwitching: 'include'`
+ * e `suppressLocalAudioPlayback: true` para impedir que a aba do GreenLabs capture
+ * o próprio retorno de áudio da chamada (eliminando eco).
  */
 export type ModoAudio = {
   id: 'aba' | 'tudo' | 'mudo';
   label: string;
+  badge: string;
   resumo: string;
-  constraints: DisplayMediaStreamOptions & Record<string, unknown>;
+  constraints: DisplayMediaOptionsExtended;
 };
 
 export const MODOS_AUDIO: ModoAudio[] = [
   {
     id: 'aba',
-    label: 'Só o som de uma aba',
+    label: 'Só uma aba',
+    badge: 'Recomendado',
     resumo:
-      'Escolha a aba do jogo ou do vídeo. Nada que toque fora dela entra na transmissão.',
+      'Captura só o som da aba escolhida (jogo, YouTube, etc.), sem eco do Discord nem do GreenLabs.',
     constraints: {
-      audio: true,
+      audio: {
+        suppressLocalAudioPlayback: true,
+      } as MediaTrackConstraints,
       video: { displaySurface: 'browser' },
       selfBrowserSurface: 'exclude',
+      surfaceSwitching: 'include',
+      suppressLocalAudioPlayback: true,
+      systemAudio: 'exclude',
     },
   },
   {
     id: 'tudo',
-    label: 'Som do sistema',
+    label: 'Som do PC',
+    badge: 'Sistema',
     resumo:
-      'Tudo que sai do computador vai junto - inclusive chamadas de voz de outros aplicativos.',
-    constraints: { audio: true, systemAudio: 'include' },
+      'Compartilha o som da tela inteira tentando suprimir o retorno da aba do GreenLabs.',
+    constraints: {
+      audio: {
+        suppressLocalAudioPlayback: true,
+      } as MediaTrackConstraints,
+      selfBrowserSurface: 'exclude',
+      surfaceSwitching: 'include',
+      suppressLocalAudioPlayback: true,
+      systemAudio: 'include',
+    },
   },
   {
     id: 'mudo',
-    label: 'Sem áudio',
-    resumo: 'Só a imagem. Use o microfone se quiser falar.',
-    constraints: { audio: false, systemAudio: 'exclude' },
+    label: 'Sem som',
+    badge: 'Só imagem',
+    resumo: 'Transmite só o vídeo. Use o microfone separado se quiser falar.',
+    constraints: {
+      audio: false,
+      selfBrowserSurface: 'exclude',
+      surfaceSwitching: 'include',
+      suppressLocalAudioPlayback: true,
+      systemAudio: 'exclude',
+    },
   },
 ];
 
@@ -238,15 +268,20 @@ export function montarConstraintsDeTela(
 ): DisplayMediaStreamOptions {
   const modo = pegarModoAudio(modoAudioId);
   const { video: videoDoModo, ...resto } = modo.constraints;
-  return {
+  const options: DisplayMediaOptionsExtended = {
     ...resto,
+    selfBrowserSurface: 'exclude',
+    surfaceSwitching: 'include',
+    suppressLocalAudioPlayback: true,
+    systemAudio: modo.id === 'tudo' ? 'include' : 'exclude',
     video: {
       ...(typeof videoDoModo === 'object' ? videoDoModo : {}),
       width: { ideal: qualidade.width, max: qualidade.width },
       height: { ideal: qualidade.height, max: qualidade.height },
       frameRate: { ideal: qualidade.fps, max: qualidade.fps },
     },
-  } as DisplayMediaStreamOptions;
+  };
+  return options as DisplayMediaStreamOptions;
 }
 
 /**
