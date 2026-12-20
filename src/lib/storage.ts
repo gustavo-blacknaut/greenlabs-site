@@ -50,7 +50,13 @@ export function salvarPreferencias(prefs: Partial<Preferencias>): void {
 export function carregarServidoresRecentes(): string[] {
   try {
     const lista: unknown = JSON.parse(ler(CHAVES.servidoresRecentes, '[]'));
-    return Array.isArray(lista) ? lista.filter((s): s is string => typeof s === 'string') : [];
+    if (!Array.isArray(lista)) return [];
+    const recentes = new Set<string>();
+    for (const item of lista) {
+      if (typeof item === 'string' && item.trim()) recentes.add(item.trim());
+      if (recentes.size === LIMITE_RECENTES) break;
+    }
+    return [...recentes];
   } catch {
     return [];
   }
@@ -58,6 +64,7 @@ export function carregarServidoresRecentes(): string[] {
 
 /** Coloca o endereço no topo da lista, sem repetir. */
 export function lembrarServidor(endereco: string): string[] {
+  endereco = endereco.trim();
   if (!endereco) return carregarServidoresRecentes();
   const atual = carregarServidoresRecentes().filter((s) => s !== endereco);
   const lista = [endereco, ...atual].slice(0, LIMITE_RECENTES);
@@ -66,6 +73,7 @@ export function lembrarServidor(endereco: string): string[] {
 }
 
 export function esquecerServidor(endereco: string): string[] {
+  endereco = endereco.trim();
   const lista = carregarServidoresRecentes().filter((s) => s !== endereco);
   gravar(CHAVES.servidoresRecentes, JSON.stringify(lista));
   return lista;
