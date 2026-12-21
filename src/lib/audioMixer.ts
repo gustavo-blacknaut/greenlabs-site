@@ -203,6 +203,7 @@ export function useAudioLevel(stream: MediaStream | null, ativo: boolean): numbe
     let rafId = 0;
     let ultimoUpdate = 0;
     let desmontado = false;
+    let atualizarVisibilidade: () => void;
 
     try {
       const audioOnly = new MediaStream(audioTracks);
@@ -242,13 +243,19 @@ export function useAudioLevel(stream: MediaStream | null, ativo: boolean): numbe
         setNivel(normalizado < 0.02 ? 0 : normalizado);
       };
 
-      rafId = window.requestAnimationFrame(medir);
+      atualizarVisibilidade = () => {
+        window.cancelAnimationFrame(rafId);
+        if (!document.hidden) rafId = window.requestAnimationFrame(medir);
+      };
+      document.addEventListener('visibilitychange', atualizarVisibilidade);
+      atualizarVisibilidade();
     } catch {
       return;
     }
 
     return () => {
       desmontado = true;
+      document.removeEventListener('visibilitychange', atualizarVisibilidade);
       if (rafId) window.cancelAnimationFrame(rafId);
       try {
         source?.disconnect();

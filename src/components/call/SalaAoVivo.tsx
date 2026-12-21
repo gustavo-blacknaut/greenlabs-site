@@ -326,9 +326,22 @@ function Resolucao({ stream }: { stream: MediaStream }) {
       setTexto(`${width}×${height}${fps}`);
     };
 
-    ler();
-    const relogio = window.setInterval(ler, 2000);
-    return () => window.clearInterval(relogio);
+    const tamanho = window.matchMedia('(min-width: 640px)');
+    let relogio: number | undefined;
+    const atualizar = () => {
+      window.clearInterval(relogio);
+      if (document.hidden || !tamanho.matches) return;
+      ler();
+      relogio = window.setInterval(ler, 2000);
+    };
+    atualizar();
+    document.addEventListener('visibilitychange', atualizar);
+    tamanho.addEventListener('change', atualizar);
+    return () => {
+      window.clearInterval(relogio);
+      document.removeEventListener('visibilitychange', atualizar);
+      tamanho.removeEventListener('change', atualizar);
+    };
   }, [stream]);
 
   if (!texto) return null;

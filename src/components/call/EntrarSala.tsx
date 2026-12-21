@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Image from 'next/image';
 import Link from 'next/link';
 import {
@@ -72,6 +72,16 @@ export default function EntrarSala({
   const [criarComSenha, setCriarComSenha] = useState(false);
   const [senhaNova, setSenhaNova] = useState('');
   const [mostrarSenhaNova, setMostrarSenhaNova] = useState(false);
+  const dialogo = useRef<HTMLDialogElement>(null);
+  const pedindoSenha = Boolean(precisaDeSenha);
+
+  useEffect(() => {
+    const modal = dialogo.current;
+    if (!pedindoSenha || !modal) return;
+    modal.showModal();
+    return () => modal.close();
+  }, [pedindoSenha]);
+
   const [senhaModal, setSenhaModal] = useState('');
   const [mostrarSenhaModal, setMostrarSenhaModal] = useState(false);
   const [recentes, setRecentes] = useState<string[]>([]);
@@ -344,7 +354,7 @@ export default function EntrarSala({
           />
 
           {normalizado && (
-            <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+            <div role="status" className="mt-2 flex flex-wrap items-center justify-between gap-2">
               <p className="font-mono text-[11px] text-[#64748B] break-all">
                 Conecta em <span className="text-[#94A3B8]">{normalizado}</span>
               </p>
@@ -515,15 +525,22 @@ export default function EntrarSala({
 
       {/* On-demand Password Prompt Modal (only shown if room/server requires password) */}
       {precisaDeSenha && (
-        <div
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm p-3 sm:p-4"
+        <dialog
+          ref={dialogo}
+          aria-label="Senha da sala"
+          className="fixed inset-0 m-0 h-dvh max-h-none w-full max-w-none open:flex items-end sm:items-center justify-center bg-black/75 text-inherit backdrop-blur-sm p-3 sm:p-4"
+          onCancel={(evento) => {
+            evento.preventDefault();
+            setSenhaModal('');
+            onFecharPedidoSenha();
+          }}
           onClick={() => {
             setSenhaModal('');
             onFecharPedidoSenha();
           }}
         >
           <div
-            className="w-full max-w-sm rounded-3xl border border-white/[0.1] bg-[#0B0F17] p-5 sm:p-6 shadow-[0_32px_80px_-20px_rgba(0,0,0,0.95)]"
+            className="w-full max-w-sm max-h-full overflow-y-auto overscroll-contain rounded-3xl border border-white/[0.1] bg-[#0B0F17] p-5 sm:p-6 shadow-[0_32px_80px_-20px_rgba(0,0,0,0.95)]"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-start justify-between gap-3 mb-4">
@@ -618,12 +635,12 @@ export default function EntrarSala({
                   ) : (
                     <LogIn size={15} aria-hidden="true" />
                   )}
-                  Entrar
+                  {conectando ? 'Entrando…' : 'Entrar'}
                 </button>
               </div>
             </form>
           </div>
-        </div>
+        </dialog>
       )}
     </div>
   );
