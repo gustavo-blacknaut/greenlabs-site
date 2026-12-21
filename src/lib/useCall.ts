@@ -623,6 +623,18 @@ export function useCall() {
 
   const MAX_TENTATIVAS = 6;
 
+  function pararStreamsLocais() {
+    for (const item of streamsLocaisRef.current) {
+      for (const track of item.stream.getTracks()) {
+        try {
+          track.stop();
+        } catch {}
+      }
+    }
+    streamsLocaisRef.current = [];
+    setStreams([]);
+  }
+
   const agendarReconexao = useCallback(() => {
     const dados = dadosRef.current;
     if (!dados) {
@@ -676,30 +688,26 @@ export function useCall() {
 
         let ws: WebSocket;
         try {
-          ws = new WebSocket(url);
+          const destino = new URL(url);
+          if (/\s|%20/i.test(destino.hostname)) throw new TypeError();
+          ws = new WebSocket(destino);
         } catch {
           setConectando(false);
           reject(new Error('Endereço inválido.'));
           return;
         }
+        if (reconexaoTimerRef.current) clearTimeout(reconexaoTimerRef.current);
+        if (pingTimerRef.current) clearInterval(pingTimerRef.current);
+        wsRef.current?.close();
         wsRef.current = ws;
 
         const limite = setTimeout(() => {
-          if (ws.readyState !== WebSocket.OPEN) {
-            try {
-              ws.close();
-            } catch {}
-            setConectando(false);
-            if (!resolvido) {
-              resolvido = true;
-              reject(new Error(motivoDaFalha(url)));
-            }
-          }
+          if (ws.readyState === WebSocket.CONNECTING) ws.close();
         }, 10000);
 
         ws.onopen = () => {
           clearTimeout(limite);
-          if (wsRef.current !== ws) {
+          if (wsRef.current !== ws || desligandoRef.current) {
             ws.close();
             if (!resolvido) {
               resolvido = true;
@@ -744,42 +752,6 @@ export function useCall() {
           } catch {}
         };
 
-        let tentouAlternativo = false;
-        const tentarAlternativo = () => {
-          if (tentouAlternativo || !proximo || abriuAlgumaVez) return false;
-          tentouAlternativo = true;
-          clearTimeout(limite);
-          conectarRef
-            .current({ servidor: proximo, nome, sala, senha }, ehReconexao)
-            .then(
-              () => {
-                if (!resolvido) {
-                  resolvido = true;
-                  resolve();
-                }
-              },
-              (err) => {
-                if (!resolvido) {
-                  resolvido = true;
-                  reject(err);
-                }
-              }
-            );
-          return true;
-        };
-
-        ws.onerror = () => {
-          clearTimeout(limite);
-          if (wsRef.current !== ws) return;
-          if (desligandoRef.current || ws.readyState === WebSocket.OPEN) return;
-          if (tentarAlternativo()) return;
-          setConectando(false);
-          if (!resolvido) {
-            resolvido = true;
-            reject(new Error(motivoDaFalha(url)));
-          }
-        };
-
         ws.onclose = (ev) => {
           clearTimeout(limite);
           if (wsRef.current !== ws) {
@@ -791,7 +763,10 @@ export function useCall() {
           }
           if (pingTimerRef.current) clearInterval(pingTimerRef.current);
 
-          if (!abriuAlgumaVez && !desligandoRef.current && tentarAlternativo()) return;
+          if (!abriuAlgumaVez && !desligandoRef.current && proximo) {
+            conectarRef.current({ servidor: proximo, nome, sala, senha }, ehReconexao).then(resolve, reject);
+            return;
+          }
 
           for (const pc of peersRef.current.values()) pc.close();
           peersRef.current.clear();
@@ -805,6 +780,7 @@ export function useCall() {
           setStreams((atual) => atual.filter((s) => s.local));
 
           if (desligandoRef.current) {
+            if (!resolvido) reject(new Error('Conexão cancelada.'));
             setConectado(false);
             setConectando(false);
             return;
@@ -817,15 +793,7 @@ export function useCall() {
             const jaTentouComSenha = Boolean(dadosRef.current?.senha?.trim());
             dadosRef.current = null;
             tentativasRef.current = 0;
-            for (const item of streamsLocaisRef.current) {
-              for (const track of item.stream.getTracks()) {
-                try {
-                  track.stop();
-                } catch {}
-              }
-            }
-            streamsLocaisRef.current = [];
-            setStreams([]);
+            pararStreamsLocais();
             setConectado(false);
             setConectando(false);
             setReconectando(false);
@@ -849,15 +817,7 @@ export function useCall() {
             if (reconexaoTimerRef.current) clearTimeout(reconexaoTimerRef.current);
             dadosRef.current = null;
             tentativasRef.current = 0;
-            for (const item of streamsLocaisRef.current) {
-              for (const track of item.stream.getTracks()) {
-                try {
-                  track.stop();
-                } catch {}
-              }
-            }
-            streamsLocaisRef.current = [];
-            setStreams([]);
+            pararStreamsLocais();
             setConectado(false);
             setConectando(false);
             setReconectando(false);
@@ -912,21 +872,14 @@ export function useCall() {
 
   const desconectar = useCallback(() => {
     desligandoRef.current = true;
+    if (pingTimerRef.current) clearInterval(pingTimerRef.current);
     if (reconexaoTimerRef.current) clearTimeout(reconexaoTimerRef.current);
     dadosRef.current = null;
     tentativasRef.current = 0;
     modoSfuRef.current = false;
     setModoSfu(false);
     setReconectando(false);
-    for (const item of streamsLocaisRef.current) {
-      for (const track of item.stream.getTracks()) {
-        try {
-          track.stop();
-        } catch {}
-      }
-    }
-    streamsLocaisRef.current = [];
-    setStreams([]);
+    pararStreamsLocais();
     try {
       wsRef.current?.close();
     } catch {}
