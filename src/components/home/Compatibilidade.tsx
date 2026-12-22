@@ -15,11 +15,11 @@ const LINHAS: Linha[] = [
     assistir: true,
     camera: true,
     tela: 'Full HD 60fps',
-    nota: 'menos de 4 MB · som do jogo sem eco · cria sua sala',
+    nota: 'app nativo · som do jogo sem eco · cria sua sala',
     destaque: true,
   },
   {
-    plataforma: 'Mac & Linux',
+    plataforma: 'Linux',
     assistir: true,
     camera: true,
     tela: 'Full HD 60fps',

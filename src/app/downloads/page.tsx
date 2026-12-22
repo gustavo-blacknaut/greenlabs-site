@@ -19,19 +19,19 @@ import {
 export const metadata: Metadata = {
   title: 'Downloads',
   description:
-    'Baixe o instalador do GreenLabs para Windows, Mac, Linux ou Android. De graça, sem conta e sem limite de tempo.',
+    'Baixe o instalador do GreenLabs para Windows, Linux ou Android. De graça, sem conta e sem limite de tempo.',
 };
 
 const APPS_PRINCIPAIS: Baixavel[] = [
   {
     id: 'windows',
     plataforma: 'Windows',
-    badge: 'Instalador · < 4 MB',
+    badge: 'Instalador · x64',
     titulo: 'GreenLabs para Windows',
     resumo:
-      'Feito sob medida para Windows. Abre na hora, ocupa menos de 4 MB, não pesa enquanto você joga e já cria sua própria sala com link pronto.',
+      'Feito sob medida para Windows. Compartilhe uma tela ou janela e crie sua própria sala com link de convite.',
     detalhes: [
-      'Super leve: menos de 4 MB, não derruba FPS no jogo',
+      'Codificação por hardware em placas compatíveis',
       'Imagem lisa em Full HD a 60 fps com som do jogo isolado sem eco do Discord',
       'Cria sua própria sala e link de convite em um clique, sem precisar de VPS',
     ],
@@ -42,19 +42,19 @@ const APPS_PRINCIPAIS: Baixavel[] = [
   },
   {
     id: 'mac-linux',
-    plataforma: 'Mac & Linux',
+    plataforma: 'Windows e Linux',
     badge: 'Instalador · Desktop',
-    titulo: 'GreenLabs para Mac e Linux',
+    titulo: 'GreenLabs Desktop',
     resumo:
-      'O aplicativo completo para computadores Mac e Linux. Compartilhe tela ou janela, use câmera e microfone e crie suas próprias salas sem complicação.',
+      'O aplicativo completo para computadores Windows e Linux. Compartilhe tela ou janela, use câmera e microfone e crie suas próprias salas sem complicação.',
     detalhes: [
-      'Instalador pronto para Mac e Linux',
+      'Versões para Windows e Linux x64',
       'Compartilhe tela inteira ou uma janela específica em Full HD 60fps',
       'Crie sua própria sala e convide os amigos com um link',
     ],
     href: RELEASE_WINDOWS,
     repo: REPO,
-    cta: 'Baixar instalador Mac / Linux',
+    cta: 'Baixar GreenLabs Desktop',
   },
 ];
 

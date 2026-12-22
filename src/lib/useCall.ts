@@ -47,6 +47,7 @@ export class ErroSenhaNecessaria extends Error {
 
 type MensagemSinalizacao = {
   type: string;
+  timestamp?: number;
   from?: string;
   to?: string;
   peerId?: string;
@@ -135,7 +136,6 @@ export function useCall() {
   const nomesRef = useRef(new Map<string, { nome: string; ping: number }>());
   const metaRef = useRef(new Map<string, { name: string; kind?: StreamKind }>());
   const pingTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const enviadoEmRef = useRef(0);
   const desligandoRef = useRef(false);
   const pingMsRef = useRef(0);
   const dadosRef = useRef<DadosConexao | null>(null);
@@ -476,7 +476,10 @@ export function useCall() {
           return;
         }
         case 'pong': {
-          setPingMs(Math.max(1, Math.round(performance.now() - enviadoEmRef.current)));
+          const agora = performance.timeOrigin + performance.now();
+          if (typeof msg.timestamp === 'number' && msg.timestamp > 0 && msg.timestamp <= agora) {
+            setPingMs(Math.max(1, Math.round(agora - msg.timestamp)));
+          }
           return;
         }
         case 'stream-meta': {
@@ -733,8 +736,8 @@ export function useCall() {
           enviar(joinPayload);
 
           pingTimerRef.current = setInterval(() => {
-            enviadoEmRef.current = performance.now();
-            enviar({ type: 'ping', timestamp: Date.now(), rtt: pingMsRef.current });
+            const timestamp = Math.floor(performance.timeOrigin + performance.now());
+            enviar({ type: 'ping', timestamp, rtt: pingMsRef.current });
           }, 2000);
 
           if (!resolvido) {

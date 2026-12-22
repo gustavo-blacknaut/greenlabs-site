@@ -22,9 +22,9 @@ const CARDS = [
   {
     Icone: Zap,
     tag: 'Leve de verdade',
-    titulo: 'Não pesa no jogo',
+    titulo: 'Captura por hardware',
     texto:
-      'Feito para rodar em segundo plano sem derrubar seus FPS. O app de Windows ocupa menos de 4 MB.',
+      'No Windows, o GreenLabs usa o codificador da placa de vídeo quando disponível. Ajuste a resolução e os FPS para o seu jogo.',
     cor: 'blue' as const,
   },
   {

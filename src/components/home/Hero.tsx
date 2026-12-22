@@ -5,7 +5,7 @@ import JanelaDemo from './JanelaDemo';
 const NUMEROS = [
   { valor: 'Full HD 60fps', rotulo: 'imagem lisa' },
   { valor: 'Sem eco', rotulo: 'som do jogo isolado' },
-  { valor: '< 4 MB', rotulo: 'app leve no Windows' },
+  { valor: 'Windows', rotulo: 'app nativo' },
 ];
 
 export default function Hero() {

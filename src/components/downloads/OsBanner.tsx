@@ -47,7 +47,7 @@ function detectarPlataforma(): PlataformaDetectada {
     cachePlataforma = {
       id: 'windows',
       nome: 'Windows',
-      sugestao: 'Instalador para Windows (< 4 MB)',
+      sugestao: 'Instalador para Windows x64',
       especificacao: 'Full HD 60fps · som do jogo sem eco · cria sua própria sala',
       href: RELEASE_WINDOWS_NATIVO,
       ancora: '#windows',
@@ -57,9 +57,9 @@ function detectarPlataforma(): PlataformaDetectada {
     cachePlataforma = {
       id: ehMac ? 'mac' : 'linux',
       nome: ehMac ? 'Mac' : 'Linux',
-      sugestao: ehMac ? 'Instalador para Mac' : 'Instalador para Linux',
+      sugestao: ehMac ? 'GreenLabs no navegador' : 'Instalador para Linux',
       especificacao: 'Full HD 60fps · tela, câmera, microfone e sala própria',
-      href: RELEASE_WINDOWS,
+      href: ehMac ? '/call' : RELEASE_WINDOWS,
       ancora: '#mac-linux',
     };
   } else {
@@ -108,7 +108,7 @@ export default function OsBanner() {
           className="inline-flex items-center justify-center gap-1.5 sm:gap-2 px-3 sm:px-5 py-2.5 rounded-xl bg-[#37FF94] text-[#05070A] font-display font-bold text-xs uppercase tracking-wider hover:bg-[#5BFFAA] transition-all whitespace-nowrap"
         >
           <Download size={15} className="shrink-0" aria-hidden="true" />
-          Baixar agora
+          {os.id === 'mac' ? 'Abrir no navegador' : 'Baixar agora'}
         </a>
       </div>
     </div>
